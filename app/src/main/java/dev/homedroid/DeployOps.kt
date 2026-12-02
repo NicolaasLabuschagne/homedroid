@@ -286,6 +286,11 @@ class DeployApi(private val ctx: Context, private val paths: Paths) {
                     return Response.error(400, e.message ?: "invalid settings")
                 }
                 background { ops.refreshBalancer() }
+                // Funnel is published by `tailscale serve/funnel`, which only runs when settings are applied.
+                if (next.funnel != d.funnel) {
+                    val cfg = Config(ctx)
+                    if (cfg.tailscaleEnabled) background { Tailscale.forPhone(ctx, paths, cfg).apply() }
+                }
                 Response.json(next.toJson(null))
             }
             r.method == "POST" && action == "pipeline" && rest.isEmpty() -> {

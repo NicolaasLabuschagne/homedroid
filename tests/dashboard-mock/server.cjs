@@ -446,7 +446,8 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800} =
         if (!b.name?.trim() || (!upload && !b.repo) || !(b.port >= 1024 && b.port <= 65535)) fail(400, upload ? 'Enter a name and port' : 'Enter a name, repository URL and port');
         if (p.deploys.some(x => x.port === b.port || x.balanced?.port === b.port)) fail(400, `port ${b.port} is already used`);
         if (p.job.running) fail(409, 'Another job is running');
-        const d = {...b, id: b.name.toLowerCase().replace(/[^\w-]/g, '-'), repo: upload ? '' : b.repo, source: b.source || 'git', branch: b.branch || 'main', env: b.env || {}, commit: null, detected: b.runtime === 'auto' ? 'node' : b.runtime, error: null,
+        let funnel; try { funnel = F.funnelPort(p, null, b.funnel); } catch (e) { fail(400, e.message); }
+        const d = {...b, funnel, id: b.name.toLowerCase().replace(/[^\w-]/g, '-'), repo: upload ? '' : b.repo, source: b.source || 'git', branch: b.branch || 'main', env: b.env || {}, commit: null, detected: b.runtime === 'auto' ? 'node' : b.runtime, error: null,
           token: 'hd_' + F.hex(40), webhookSecret: upload ? '' : 'whsec_' + F.hex(40), balanced: b.balanced || null, pipeline: b.pipeline || []};
         if (p.deploys.some(x => x.id === d.id)) fail(400, `a deployment called ${d.id} already exists`); p.deploys.push(d);
         const created = {...F.deployJson(p, d), token: d.token, webhookSecret: d.webhookSecret};

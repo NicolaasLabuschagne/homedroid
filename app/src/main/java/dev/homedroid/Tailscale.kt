@@ -20,8 +20,8 @@ import java.util.concurrent.TimeUnit
 class Tailscale(
     private val p: Paths,
     private val c: Config,
-    /** Apps' extra HTTPS ports to publish on the tailnet: HTTPS port to app port (see [Apps.tailnetHttps]). */
-    private val appHttps: List<Pair<Int, Int>> = emptyList(),
+    /** Apps' tailnet HTTPS ports and deployments' Funnel ports; read only when settings are applied. */
+    private val published: () -> TailscaleCore.Published = { TailscaleCore.Published() },
 ) {
     val dir = File(p.root, "tailscale")
     private val socket = File(dir, "tailscaled.sock")
@@ -48,10 +48,13 @@ class Tailscale(
         val proc = ProcessBuilder(listOf(File(p.bin, "tailscale").path, "--socket=${socket.path}") + args)
             .redirectErrorStream(true).apply { environment().putAll(p.env()) }.start()
         val out = StringBuilder()
-        val reader = Thread { proc.inputStream.bufferedReader().forEachLine { synchronized(out) { out.appendLine(it) } } }
+        // Destroying a command that's still waiting (Funnel not allowed yet makes `tailscale funnel`
+        // wait for the admin) closes its output under this thread: that must end it quietly, because
+        // an exception escaping a thread takes the whole app down.
+        val reader = Thread { TailscaleCore.drain(proc.inputStream) { synchronized(out) { out.appendLine(it) } } }
             .apply { isDaemon = true; start() }
         val done = proc.waitFor(timeoutS, TimeUnit.SECONDS)
-        if (!done) proc.destroy()
+        if (!done) proc.destroyForcibly()
         reader.join(1000)
         return (if (done) proc.exitValue() else -1) to synchronized(out) { out.toString().trim() }
     }
@@ -81,12 +84,13 @@ class Tailscale(
 
     /**
      * Publishes the dashboard over HTTPS on the tailnet (Serve) or the internet (Funnel), and
-     * [appHttps] (HTTPS port to app port) on the tailnet. Returns the first error, or null.
+     * apps' and deployments' ports from [published]. Returns the first error, or null.
      */
     private fun applyServe(): String? {
         if (state().optString("BackendState") != "Running") return null
         var error: String? = null
-        for (cmd in TailscaleCore.serveCommands(c.tailscaleServe, c.dashboardPort, appHttps)) {
+        val extra = runCatching(published).getOrDefault(TailscaleCore.Published())
+        for (cmd in TailscaleCore.serveCommands(c.tailscaleServe, c.dashboardPort, extra)) {
             val reset = cmd.last() == "reset"
             val (rc, out) = cli(cmd, if (reset) 15 else 20)
             // The CLI asks the admin to turn on HTTPS or Funnel for the tailnet and prints where.
@@ -148,6 +152,11 @@ class Tailscale(
     }
 
     companion object {
+        /** This phone's Tailscale, publishing its installed apps' and deployments' ports. */
+        fun forPhone(ctx: android.content.Context, p: Paths, c: Config) = Tailscale(p, c) {
+            TailscaleCore.Published(Apps(ctx, p).tailnetHttps(c), Deploys(ctx, p).funnels())
+        }
+
         const val PROXY_PORT = 1055
         /** Where AdGuard Home serves plain DNS; see apps.json. */
         const val DNS_PORT = 1053

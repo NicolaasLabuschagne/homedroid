@@ -348,13 +348,21 @@ function deployJson(p, x, withState = true) {
   const dmn = daemon(p, 'deploy-' + x.id);
   const o = {id: x.id, name: x.name, repo: (x.repo || '').replace(/:\/\/[^@/]+@/, '://***@'), branch: x.branch, port: x.port, runtime: x.runtime, build: x.build,
     start: x.start, env: Object.fromEntries(Object.keys(x.env).map(k => [k, '***'])), autoDeploy: x.autoDeploy,
-    source: x.source || 'git', replicated: !!x.replicated, replica: !!x.replica, balanced: x.balanced || null, pipeline: x.pipeline || [],
+    source: x.source || 'git', replicated: !!x.replicated, replica: !!x.replica, balanced: x.balanced || null, pipeline: x.pipeline || [], funnel: x.funnel || null,
     hasToken: !!x.token, hasWebhookSecret: !!x.webhookSecret,
     hooks: {deploy: `/hooks/deploy/${x.id}`, artifact: `/hooks/deploy/${x.id}/artifact`, github: `/hooks/github/${x.id}`},
     state: dmn?.state || 'stopped', restarts: dmn?.restarts || 0};
   return withState ? {...o, commit: x.commit, detected: x.detected, error: x.error} : o;
 }
 const deploys = p => p.deploys.map(x => deployJson(p, x));
+/** Mirrors TailscaleCore.funnelError: a deployment's Funnel port, or null; throws a message when refused. */
+function funnelPort(p, id, v) {
+  if (v === null || v === undefined || v === '' || v === 0) return null;
+  if (![10000, 8443].includes(v)) throw new Error(`Tailscale Funnel publishes on ports 10000 or 8443 (443 is the dashboard's)`);
+  if (catalog().some(a => a.tailnetHttps === v)) throw new Error(`Funnel port ${v} is taken by a catalog app's Tailscale HTTPS address; use another`);
+  if (p.deploys.some(x => x.id !== id && x.funnel === v)) throw new Error(`another deployment already uses Funnel port ${v}`);
+  return v;
+}
 
 const settings = p => ({autostart: p.autostart, cameraEnabled: p.cameraEnabled, wolEnabled: p.wolEnabled, dashboardPort: 8800, sshPort: p.sshPort, appsDns: p.appsDns, webPort: 8080});
 
@@ -552,7 +560,7 @@ module.exports = {
   MACRO_ASSET_IDS, macroAssets, macroLooks,
   ASSETS, VERSION, CORE, AI_CATALOG, now, rand, pick, hex, clamp,
   createPhone, createCluster, startJob, installLines, bump, walk, treeSize,
-  status, services, serviceList, daemon, modules, job, deploys, deployJson, settings, logs, tailscaleJson,
+  status, services, serviceList, daemon, modules, job, deploys, deployJson, funnelPort, settings, logs, tailscaleJson,
   aiJson, aiModels, aiAlias, routinesJson, nextRun, wolJson, networkJson, cameraJson, cameraState, updateJson,
   frame, pcm, wav, crc32, serviceNames,
 };

@@ -311,6 +311,10 @@ variables as needed; apps receive `$PORT`. A failed build keeps the previous ver
 Auto-deploy checks the branch every five minutes. The runtime backend supports Node.js,
 Python, Go, PHP, Bun, Deno and static sites.
 
+No domain? Set **Public on the internet** to a Tailscale Funnel port (10000 or 8443) in a
+deployment's settings: anyone can then open it at `https://<phone>.ts.net:<port>` without Tailscale,
+and your home IP stays hidden. Turn on the Tailscale module and allow Funnel for your tailnet first.
+
 The dashboard also has pages for verified domains and path routes, DuckDNS/Cloudflare dynamic
 DNS, firewall rules and request logs. Deploy from ZIP/tar archives or CI with per-deployment tokens. Hooks
 work with GitHub Actions, GitLab and CircleCI; GitHub push webhooks use signature verification.

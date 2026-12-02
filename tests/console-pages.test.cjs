@@ -51,6 +51,13 @@ test('deployments: env, steps, balancing, hooks and workflow', () => {
   assert.match(H.ghActionsYaml({source: 'upload', branch: 'main', hooks: {deploy: '/d', artifact: '/a'}}, 'https://h'), /--data-binary @site\.zip/);
   assert.equal(H.fmtMs(0.2), '<1 ms'); assert.equal(H.fmtMs(1500), '1.50 s'); assert.equal(H.statusClass(404), '4xx');
 });
+test('deployments: Tailscale Funnel port from the form', () => {
+  assert.equal(H.funnelValue(''), null); assert.equal(H.funnelValue('10000'), 10000); assert.equal(H.funnelValue('8443'), 8443);
+  assert.equal(H.funnelValue('443'), null); assert.equal(H.funnelValue('9000'), null);
+  // Both the new-deployment form and the settings form offer it, and both send it.
+  assert.equal(html.match(/\$\{funnelField\((x|d)\.funnel\)\}/g).length, 2);
+  assert.equal(html.match(/funnel: readFunnel\((f|form)\)/g).length, 2);
+});
 test('mcp snippets and agent history', () => {
   const s = H.mcpSnippets('http://h:8800/mcp', 'hdm_x');
   assert.match(s.claude, /claude mcp add --transport http homedroid http:\/\/h:8800\/mcp/); assert.match(s.claude, /Bearer hdm_x/);
@@ -157,6 +164,19 @@ test('mock: deployment settings, hooks, uploads and pipelines', async t => {
   const runs = (await r('deploys/my-blog/runs')).data.runs; assert.equal(runs[0].steps[0].log, undefined); const full = (await r(`deploys/my-blog/runs/${runs[1].id}`)).data; assert.ok(full.steps[1].log.includes('AssertionError'));
   const started = (await r('deploys/my-blog/pipeline', 'POST')).data; assert.ok(started.run); assert.equal((await r('deploys/status-page/pipeline', 'POST')).status, 409);
   const created = (await r('deploys', 'POST', {name: 'up-site', source: 'upload', port: 3300, runtime: 'static'})).data; assert.match(created.token, /^hd_/); assert.equal(created.source, 'upload');
+});
+test('mock: Tailscale Funnel for deployments', async t => {
+  const r = await mock(t);
+  assert.equal((await r('deploys')).data.find(x => x.id === 'my-blog').funnel, null);
+  const pub = (await r('deploys', 'POST', {name: 'public-api', source: 'upload', port: 3400, runtime: 'node', funnel: 10000})).data; assert.equal(pub.funnel, 10000);
+  // One deployment per Funnel port; 8443 is Supabase (lite)'s tailnet port; 443 is the dashboard's.
+  assert.match((await r('deploys', 'POST', {name: 'other', source: 'upload', port: 3401, runtime: 'node', funnel: 10000})).data.error, /another deployment/);
+  assert.match((await r('deploys', 'POST', {name: 'other', source: 'upload', port: 3401, runtime: 'node', funnel: 8443})).data.error, /catalog app/);
+  assert.equal((await r('deploys/my-blog/settings', 'POST', {funnel: 443})).status, 400);
+  assert.equal((await r('deploys/my-blog/settings', 'POST', {funnel: 10000})).status, 400);
+  assert.equal((await r('deploys/public-api/settings', 'POST', {funnel: null})).data.funnel, null);
+  assert.equal((await r('deploys/my-blog/settings', 'POST', {funnel: 10000})).data.funnel, 10000);
+  assert.equal((await r('deploys')).data.find(x => x.id === 'my-blog').funnel, 10000);
 });
 test('mock: MacroPads deck, validation, press and pairing', async t => {
   const r = await mock(t), deck = (await r('macropads')).data; assert.ok(deck.computers.length); assert.equal(deck.version, 2);

@@ -576,7 +576,7 @@ class Dashboard(private val ctx: Context) {
 
     // --- Tailscale ----------------------------------------------------------------------
 
-    private val tailscale get() = Tailscale(paths, cfg, apps.tailnetHttps(cfg))
+    private val tailscale get() = Tailscale.forPhone(ctx, paths, cfg)
 
     private fun tailscaleJson() = JSONObject()
         .put("enabled", cfg.tailscaleEnabled)
@@ -755,6 +755,7 @@ class Dashboard(private val ctx: Context) {
         }
         // An uploaded project deploys once its archive arrives.
         if (d.source == "git") ServerService.deploy(ctx, d.id)
+        if (d.funnel != null && cfg.tailscaleEnabled) background { tailscale.apply() }
         // The hook secrets are shown this once; only the token's hash is kept.
         return Response.json(d.toJson(null).put("token", deploys.issueToken(d.id)).put("webhookSecret", d.webhookSecret))
     }

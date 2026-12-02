@@ -32,6 +32,11 @@ class Deploy(
     val tokenHash: String = "",
     /** For GitHub's webhook signatures, so it's kept as is, but never shown after it's issued. */
     val webhookSecret: String = "",
+    /**
+     * Published on the internet with Tailscale Funnel at https://<phone>.ts.net:<funnel>, or
+     * null. Only this phone publishes: a replica is never funneled from another phone.
+     */
+    val funnel: Int? = null,
 ) {
     val service get() = Deploys.serviceName(id)
 
@@ -51,6 +56,7 @@ class Deploy(
         .put("replica", replica)
         .put("balanced", balance?.toJson() ?: JSONObject.NULL)
         .put("pipeline", Pipelines.toJson(pipeline))
+        .put("funnel", funnel ?: JSONObject.NULL)
         .put("hasToken", tokenHash.isNotEmpty())
         .put("hasWebhookSecret", webhookSecret.isNotEmpty())
         .put("hooks", JSONObject().put("deploy", "/hooks/deploy/$id").put("artifact", "/hooks/deploy/$id/artifact")
@@ -73,6 +79,7 @@ class Deploy(
         .put("source", source).put("replicated", replicated).put("replica", replica)
         .put("balanced", balance?.toJson() ?: JSONObject.NULL).put("pipeline", Pipelines.toJson(pipeline))
         .put("tokenHash", tokenHash).put("webhookSecret", webhookSecret)
+        .put("funnel", funnel ?: JSONObject.NULL)
 
     companion object {
         private val CREDENTIALS = Regex("://[^/@]+@")
@@ -168,6 +175,13 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         // Balancing is done by the phone the deployment comes from.
         val balance = if (replica) null else Balance.parse(o.optJSONObject("balanced"))
         if (balance != null) require(balance.port != port && balance.port !in taken) { "balancer port ${balance.port} is already used" }
+        // Funnel is this phone's choice: a deployment rolled out from another phone isn't published here.
+        val funnel = if (replica) null else o.optInt("funnel", 0).takeIf { it != 0 }
+        TailscaleCore.funnelError(
+            funnel,
+            deploys = all().filter { it.id != id }.mapNotNull { it.funnel }.toSet(),
+            apps = Apps(ctx, paths).catalog.mapNotNull { it.tailnetHttps }.toSet(),
+        )?.let { throw IllegalArgumentException(it) }
         return Deploy(
             id = id,
             name = name,
@@ -190,8 +204,12 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
                 imported -> o.optString("webhookSecret")
                 else -> DeployHooksCore.newSecret("whsec_")
             },
+            funnel = funnel,
         )
     }
+
+    /** Funnel ports to publish: (Funnel port, deployment port) of this phone's own deployments. */
+    fun funnels() = all().filterNot { it.replica }.mapNotNull { d -> d.funnel?.let { it to d.port } }
 
     /** A new deploy hook token for [id]; only its hash is kept, so this is the one time it's seen. */
     fun issueToken(id: String): String = DeployHooksCore.newSecret("hd_").also { t -> change(id) { it.put("tokenHash", DeployHooksCore.hash(t)) } }
@@ -352,6 +370,7 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         pipeline = try { Pipelines.parse(o.opt("pipeline")) } catch (_: IllegalArgumentException) { emptyList() },
         tokenHash = o.optString("tokenHash"),
         webhookSecret = o.optString("webhookSecret"),
+        funnel = o.optInt("funnel", 0).takeIf { it > 0 },
     )
 
     companion object {
@@ -362,7 +381,7 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         private val ENV_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
         /** Settings [update] may change. */
-        private val EDITABLE = listOf("branch", "build", "start", "runtime", "env", "autoDeploy", "replicated", "balanced", "pipeline")
+        private val EDITABLE = listOf("branch", "build", "start", "runtime", "env", "autoDeploy", "replicated", "balanced", "pipeline", "funnel")
 
         /** Ports used by Homedroid and the catalog apps. */
         private val RESERVED_PORTS = setOf(2019, 2283, 5432, 5433, 6379, 8022, 8080, 8081, 8090, 8091, 8096, 8123, 8432, 8800, 8801) +
