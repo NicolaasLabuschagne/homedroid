@@ -234,7 +234,10 @@ class ServerService : Service() {
         val cfg = Config(this)
         supervisor = Supervisor(paths, Services.enabled(this, paths, cfg)).also { it.start() }
         // tailscaled keeps its own state, but settings changed while it was off still need applying.
-        if (cfg.tailscaleEnabled) Thread({ Tailscale(paths, cfg).apply() }, "tailscale-up").apply { isDaemon = true; start() }
+        if (cfg.tailscaleEnabled) {
+            val appHttps = if (alpine.installed) Apps(this, paths).tailnetHttps(cfg) else emptyList()
+            Thread({ Tailscale(paths, cfg, appHttps).apply() }, "tailscale-up").apply { isDaemon = true; start() }
+        }
     }
 
     /** Builds (and pipelines, and rolls out) or deletes deployment [id]; returns the error, or null. */

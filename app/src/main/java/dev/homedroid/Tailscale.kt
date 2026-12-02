@@ -17,7 +17,12 @@ import java.util.concurrent.TimeUnit
  * Settings are applied with `tailscale up --reset`, so the dashboard is the source of truth;
  * status is read straight from tailscaled's local API over its Unix socket.
  */
-class Tailscale(private val p: Paths, private val c: Config) {
+class Tailscale(
+    private val p: Paths,
+    private val c: Config,
+    /** Apps' extra HTTPS ports to publish on the tailnet: HTTPS port to app port (see [Apps.tailnetHttps]). */
+    private val appHttps: List<Pair<Int, Int>> = emptyList(),
+) {
     val dir = File(p.root, "tailscale")
     private val socket = File(dir, "tailscaled.sock")
     private val authKeyFile = File(dir, "authkey")
@@ -74,19 +79,20 @@ class Tailscale(private val p: Paths, private val c: Config) {
         return remember(applyServe())
     }
 
-    /** Publishes the dashboard over HTTPS on the tailnet (Serve) or the internet (Funnel). */
+    /**
+     * Publishes the dashboard over HTTPS on the tailnet (Serve) or the internet (Funnel), and
+     * [appHttps] (HTTPS port to app port) on the tailnet. Returns the first error, or null.
+     */
     private fun applyServe(): String? {
         if (state().optString("BackendState") != "Running") return null
-        val port = c.dashboardPort.toString()
-        val (rc, out) = when (c.tailscaleServe) {
-            "tailnet" -> { cli(listOf("funnel", "reset"), 15); cli(listOf("serve", "--bg", "--yes", port), 20) }
-            "funnel" -> cli(listOf("funnel", "--bg", "--yes", port), 20)
-            else -> { cli(listOf("serve", "reset"), 15); return null }
+        var error: String? = null
+        for (cmd in TailscaleCore.serveCommands(c.tailscaleServe, c.dashboardPort, appHttps)) {
+            val reset = cmd.last() == "reset"
+            val (rc, out) = cli(cmd, if (reset) 15 else 20)
+            // The CLI asks the admin to turn on HTTPS or Funnel for the tailnet and prints where.
+            if (rc != 0 && !reset && error == null) error = TailscaleCore.serveError(out, rc, cmd.first())
         }
-        if (rc == 0) return null
-        // The CLI asks the admin to turn on HTTPS or Funnel for the tailnet and prints where.
-        return out.lines().firstOrNull { "https://login.tailscale.com" in it }?.trim()?.let { "Needs a tailnet setting: $it" }
-            ?: out.lines().lastOrNull { it.isNotBlank() } ?: "tailscale ${c.tailscaleServe} failed ($rc)"
+        return error
     }
 
     fun logout(): String? = synchronized(LOCK) {

@@ -103,3 +103,42 @@ test('postgres pins pgweb for every phone CPU and serves on ports apart from Imm
   assert.ok(last.run.join(' ').includes('echo "PostgreSQL login: postgres / $AUTH_PASS"'), 'last service prints the login line');
   assert.ok(pg.services.find(s => s.name === 'db').sysvipc, 'PostgreSQL needs System V IPC');
 });
+
+test('tailnet HTTPS ports are unique and leave 443 to the dashboard', () => {
+  const ports = catalog.filter(a => a.tailnetHttps !== undefined).map(a => a.tailnetHttps);
+  for (const p of ports) assert.ok(Number.isInteger(p) && p >= 1024 && p <= 65535 && p !== 443, `bad tailnetHttps ${p}`);
+  assert.equal(new Set(ports).size, ports.length, 'two apps ask for the same tailnet HTTPS port');
+});
+
+test('supabase lite pins its binaries, needs PostgreSQL and serves the supabase-js paths', () => {
+  const sb = catalog.find(a => a.id === 'supabase');
+  assert.ok(sb, 'supabase is in the catalog');
+  const auth = /^AUTH_VER=(\S+)$/m.exec(sb.install)?.[1];
+  const rest = /^REST_VER=(\S+)$/m.exec(sb.install)?.[1];
+  assert.equal(sb.update.target, `${auth}/${rest}`, 'update.target matches AUTH_VER/REST_VER');
+  for (const arch of ['aarch64', 'x86_64']) {
+    assert.match(sb.install, new RegExp(`^\\s+${arch}\\)\\s+AA=\\w+; AS=[0-9a-f]{64}\\n\\s+RA=[\\w-]+; RS=[0-9a-f]{64} ;;$`, 'm'), `hashes for ${arch}`);
+  }
+  assert.deepEqual(sb.arches, ['arm64', 'amd64'], 'GoTrue and PostgREST only publish 64-bit builds');
+  // The version stamp is the very last thing written, after every file is in place.
+  assert.ok(sb.install.trimEnd().endsWith(`> ${sb.update.file}`), 'stamp is written last');
+  assert.ok(sb.install.startsWith('[ -x /usr/local/bin/homedroid-postgres ]'), 'refuses to install without PostgreSQL');
+  assert.equal(sb.tailnetHttps, 8443);
+  // Every project's auth and data API sit behind the gateway at the paths supabase-js calls.
+  assert.match(sb.install, /handle_path \/%s\/auth\/v1\/\*/);
+  assert.match(sb.install, /handle_path \/%s\/rest\/v1\/\*/);
+  // supabase-js adds request headers over time (x-retry-count broke a fixed list), so the
+  // preflight allows whatever the browser asks for.
+  assert.ok(sb.install.includes('Access-Control-Allow-Headers "{http.request.header.Access-Control-Request-Headers}"'),
+    'CORS allows the headers the browser asks for');
+  assert.ok(!/Access-Control-Allow-Credentials/.test(sb.install), 'no credentialed CORS');
+  // GoTrue and PostgREST listen on loopback only; the gateway is the way in.
+  assert.ok(sb.install.includes('GOTRUE_API_HOST=127.0.0.1') && sb.install.includes('PGRST_SERVER_HOST=127.0.0.1'));
+  assert.ok(sb.install.includes('GOTRUE_DISABLE_SIGNUP="${DISABLE_SIGNUP:-true}"'), 'sign-ups are off unless turned on');
+  // The user-account copy is one transaction, and the dump with password hashes is deleted.
+  assert.ok(sb.install.includes('sb_psql -1 -d "$DB" -f "$tmp/auth.sql"'));
+  assert.ok(sb.install.includes(`trap 'rm -rf "$tmp"' EXIT INT TERM`));
+  const deploys = fs.readFileSync('app/src/main/java/dev/homedroid/Deploys.kt', 'utf8');
+  for (const range of ['(54320..54321)', '(54400..54599)']) assert.ok(deploys.includes(range), `deployments can't take ${range}`);
+  assert.ok(new RegExp(sb.notice.pattern).test('Supabase lite: projects joblogger · keys: supa info <project>'));
+});

@@ -8,7 +8,7 @@ class AppsTest {
     @Test fun parsesRealCatalogWithValidUpdateSpecs() {
         val file = listOf(File("src/main/assets/apps.json"), File("app/src/main/assets/apps.json")).first(File::isFile)
         val catalog = Apps.parse(file.readText())
-        assertEquals(11, catalog.size)
+        assertEquals(12, catalog.size)
 
         val byId = catalog.associateBy { it.id }
         assertEquals("apk", byId.getValue("jellyfin").update.kind)
@@ -25,6 +25,16 @@ class AppsTest {
         assertTrue(pg.services.first { it.name == "db" }.sysvipc)
         assertEquals(listOf("/var/lib/postgresql"), pg.data)
         assertNotNull(pg.noticePattern)
+        assertNull(pg.tailnetHttps)
+
+        // Supabase (lite): one Alpine process, published on the tailnet over HTTPS.
+        val sb = byId.getValue("supabase")
+        assertEquals("stamp", sb.update.kind)
+        assertEquals("/usr/local/share/supabase-lite.version", sb.update.file)
+        assertEquals(8443, sb.tailnetHttps)
+        assertEquals(54321, sb.port)
+        assertEquals(listOf("supabase"), sb.serviceNames)
+        assertEquals(listOf("arm64", "amd64"), sb.arches)
 
         for (id in listOf("prowlarr", "radarr", "sonarr")) {
             val u = byId.getValue(id).update

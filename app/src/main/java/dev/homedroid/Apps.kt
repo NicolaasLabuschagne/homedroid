@@ -64,6 +64,11 @@ class AppDef(
     /** Registry architectures the app supports; empty means all. */
     val arches: List<String>,
     val update: UpdateSpec = UpdateSpec(if (images.isNotEmpty()) "oci" else "manual"),
+    /**
+     * An HTTPS port on the phone's Tailscale name (https://<name>.ts.net:<port>) that forwards to
+     * [port], for web pages served over HTTPS (like GitHub Pages) that call the app. Tailnet only.
+     */
+    val tailnetHttps: Int? = null,
 ) {
     /** Supervisor names of this app's processes. */
     val serviceNames get() = if (services.isEmpty()) listOf(id) else services.map { "$id-${it.name}" }
@@ -124,6 +129,10 @@ class Apps(ctx: Context, private val paths: Paths) {
 
     fun installed() = catalog.filter(::isInstalled)
 
+    /** Tailscale HTTPS ports to publish: (HTTPS port, app port) of installed, enabled apps. */
+    fun tailnetHttps(cfg: Config) =
+        installed().filterNot { cfg.isDisabled(it.id) }.mapNotNull { a -> a.tailnetHttps?.let { it to a.port } }
+
     fun markInstalled(app: AppDef, on: Boolean) {
         val marker = File(dir, app.id)
         if (on) marker.writeText("") else marker.delete()
@@ -155,6 +164,7 @@ class Apps(ctx: Context, private val paths: Paths) {
                     services = o.optJSONArray("services")?.let { a -> (0 until a.length()).map { service(a.getJSONObject(it)) } }.orEmpty(),
                     arches = o.optJSONArray("arches")?.strings().orEmpty(),
                     update = updateSpec(o.optJSONObject("update"), images),
+                    tailnetHttps = o.optInt("tailnetHttps", 0).takeIf { it > 0 },
                 )
             }
         }

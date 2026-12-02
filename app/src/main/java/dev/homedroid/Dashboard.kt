@@ -576,7 +576,7 @@ class Dashboard(private val ctx: Context) {
 
     // --- Tailscale ----------------------------------------------------------------------
 
-    private val tailscale get() = Tailscale(paths, cfg)
+    private val tailscale get() = Tailscale(paths, cfg, apps.tailnetHttps(cfg))
 
     private fun tailscaleJson() = JSONObject()
         .put("enabled", cfg.tailscaleEnabled)

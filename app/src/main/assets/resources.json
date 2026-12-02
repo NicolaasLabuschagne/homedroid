@@ -19,5 +19,6 @@
   "immich": {"ram": "0.8–1.5 GB", "cpu": "high", "note": "Thumbnails and video conversion after uploads use every core, then it settles. Face and object recognition stay off."},
   "adguard": {"ram": "40–100 MB", "cpu": "low", "note": "Bigger blocklists use more memory."},
   "stalwart": {"ram": "80–200 MB", "cpu": "low", "note": "Spam checks add a little for each message."},
-  "postgres": {"ram": "60–200 MB", "cpu": "low", "note": "Grows with the size and activity of your apps' databases; busy during large queries and imports."}
+  "postgres": {"ram": "60–200 MB", "cpu": "low", "note": "Grows with the size and activity of your apps' databases; busy during large queries and imports."},
+  "supabase": {"ram": "70–120 MB per project", "cpu": "low", "note": "Per project: GoTrue about 20–40 MB and PostgREST about 30–60 MB, plus a shared gateway; busy only while your apps make requests."}
 }

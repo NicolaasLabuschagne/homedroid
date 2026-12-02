@@ -27,3 +27,4 @@ user installs the corresponding app, and remain under their own licenses:
 - Home Assistant and its Python dependencies: https://www.home-assistant.io
 - Immich server and database container images: https://immich.app
 - pgweb, the PostgreSQL module's web UI: https://github.com/sosedoff/pgweb
+- Supabase Auth (GoTrue) and PostgREST, for Supabase (lite): https://github.com/supabase/auth, https://postgrest.org

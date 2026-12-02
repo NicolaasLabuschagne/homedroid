@@ -136,6 +136,7 @@ use a trusted network or an encrypted tunnel.
 | MCP server | Assistant tools, separate token, off by default | 8800, `/mcp` |
 | Mail (Stalwart) | SMTP, IMAP and JMAP for your own domain; web admin | 2525, 2587, 4650, 9930, 8825 |
 | PostgreSQL | Database server for your own apps; pgweb web UI | DB 5433, UI 8432 |
+| Supabase (lite) | Supabase Auth and the supabase-js data API for your projects | 54321, Tailscale HTTPS 8443 |
 | Wi-Fi repeater | Wi-Fi Direct network with HTTP, SOCKS5 and PAC proxies | 8282, 8283, 8284 |
 | Tailscale / Cloudflare Tunnel | Private / public remote access | Service-dependent |
 
@@ -172,6 +173,7 @@ each module card, and the phone app on each app.
 | AdGuard Home | 40–100 MB | low | Bigger blocklists use more memory. |
 | Mail (Stalwart) | 80–200 MB | low | Spam checks add a little for each message. |
 | PostgreSQL | 60–200 MB | low | Grows with the size and activity of your apps' databases; busy during large queries and imports. |
+| Supabase (lite) | 70–120 MB per project | low | Per project: GoTrue about 20–40 MB and PostgREST about 30–60 MB, plus a shared gateway; busy only while your apps make requests. |
 
 Homedroid itself takes about 75 MB. As a rule of thumb, a phone with 3 GB of RAM runs the file
 server, Jellyfin, qBittorrent and a few small services comfortably. Add the whole media
@@ -345,6 +347,16 @@ a password. The module card shows the `postgres` password, which also opens the 
 8432 (user `admin`). Give each app its own database and user from SSH with `pg-newdb <name>`; it
 prints the connection string. Keep port 5433 off your router's port forwarding and reach it
 remotely over Tailscale instead.
+
+**Supabase (lite):** move Supabase projects that use Auth (email and password) and the
+`supabase.from(...)` data API onto the phone; it needs the PostgreSQL module. In the terminal, run
+`alpine`, then `supa new <name>`: it creates the project and prints its anon key. `supa import <name>`
+copies the users (with their passwords), tables, data and row-level security rules from Supabase.
+Your app then only needs a new `SUPABASE_URL` and anon key. Each project is at
+`https://<phone>.ts.net:8443/<name>` over Tailscale; turn on MagicDNS and HTTPS certificates for
+your tailnet. Pages on one origin (all your GitHub Pages sites, for example) share browser storage,
+so give each app its own `auth.storageKey` in `createClient`. Storage, Realtime and Edge Functions
+are not included.
 
 <p>
   <img src="docs/screenshots/dashboard-databases-dark.png" width="440" alt="Homedroid Databases page with a SQLite schema diagram of tables and foreign keys">
