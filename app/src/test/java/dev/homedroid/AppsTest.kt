@@ -8,13 +8,23 @@ class AppsTest {
     @Test fun parsesRealCatalogWithValidUpdateSpecs() {
         val file = listOf(File("src/main/assets/apps.json"), File("app/src/main/assets/apps.json")).first(File::isFile)
         val catalog = Apps.parse(file.readText())
-        assertEquals(10, catalog.size)
+        assertEquals(11, catalog.size)
 
         val byId = catalog.associateBy { it.id }
         assertEquals("apk", byId.getValue("jellyfin").update.kind)
         assertEquals(listOf("jellyfin", "jellyfin-web", "jellyfin-ffmpeg"), byId.getValue("jellyfin").update.packages)
         assertEquals("apk", byId.getValue("qbittorrent").update.kind)
         assertEquals("apk", byId.getValue("adguard").update.kind)
+
+        // Two Alpine services: the database (needs System V IPC) and pgweb, whose log carries the notice.
+        val pg = byId.getValue("postgres")
+        assertEquals("apk", pg.update.kind)
+        assertEquals("postgresql18", pg.update.packages.first())
+        assertEquals(listOf("postgres-db", "postgres-web"), pg.serviceNames)
+        assertTrue(pg.services.all { it.image == null })
+        assertTrue(pg.services.first { it.name == "db" }.sysvipc)
+        assertEquals(listOf("/var/lib/postgresql"), pg.data)
+        assertNotNull(pg.noticePattern)
 
         for (id in listOf("prowlarr", "radarr", "sonarr")) {
             val u = byId.getValue(id).update

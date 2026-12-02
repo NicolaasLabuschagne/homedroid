@@ -68,3 +68,38 @@ test('pypi apps declare package and venv matching install script', () => {
     assert.ok(app.install.includes(app.update.package), `${app.id} install script must install ${app.update.package}`);
   }
 });
+
+test('GitHub downloads in install scripts are pinned and checked against a SHA-256', () => {
+  for (const app of catalog) {
+    if (!/\b(wget|curl)\b[^\n]*https:\/\/github\.com\//.test(app.install)) continue;
+    assert.ok(app.install.includes('sha256sum -c'), `${app.id} downloads from GitHub without a sha256sum check`);
+    assert.ok(!app.install.includes('releases/latest'), `${app.id} must pin a release, not latest`);
+  }
+});
+
+test('postgres pins pgweb for every phone CPU and serves on ports apart from Immich', () => {
+  const pg = catalog.find(a => a.id === 'postgres');
+  assert.ok(pg, 'postgres is in the catalog');
+  assert.match(pg.install, /^VER=\d+\.\d+\.\d+$/m, 'pgweb version is pinned');
+  for (const arch of ['aarch64', 'armv7', 'x86_64']) {
+    assert.match(pg.install, new RegExp(`^\\s+${arch}\\)\\s+A=linux_\\w+; S=[0-9a-f]{64} ;;$`, 'm'), `pgweb hash for ${arch}`);
+  }
+  // The stamp is written only after the new binary is in place.
+  assert.ok(pg.install.indexOf('mv /usr/local/bin/pgweb.new') < pg.install.indexOf('> /usr/local/share/pgweb.version'));
+  assert.ok(pg.install.includes('-c port=5433'), 'database listens on 5433');
+  assert.ok(pg.install.includes("listen_addresses='*'"), 'database is reachable from the network');
+  assert.ok(pg.install.includes('--auth-host=scram-sha-256'), 'network logins need a password');
+  // Tailscale's connections arrive from 127.0.0.1, so no host line may trust anyone.
+  assert.ok(!/^host\s.*\btrust\b/m.test(pg.install), 'no host line in pg_hba.conf uses trust');
+  const immich = catalog.find(a => a.id === 'immich');
+  assert.ok(!JSON.stringify(immich).includes('5433'), 'Immich keeps its own port');
+  const deploys = fs.readFileSync('app/src/main/java/dev/homedroid/Deploys.kt', 'utf8');
+  const reserved = /RESERVED_PORTS = setOf\(([^)]*)\)/.exec(deploys)[1].split(',').map(s => Number(s.trim()));
+  for (const port of [5433, pg.port]) assert.ok(reserved.includes(port), `deployments can't take port ${port}`);
+  // The dashboard and phone app read a multi-service app's notice from its last service's log.
+  const last = pg.services.at(-1);
+  assert.equal(last.name, 'web');
+  assert.ok(new RegExp(pg.notice.pattern).test('PostgreSQL login: postgres / abc123'), 'notice pattern matches the login line');
+  assert.ok(last.run.join(' ').includes('echo "PostgreSQL login: postgres / $AUTH_PASS"'), 'last service prints the login line');
+  assert.ok(pg.services.find(s => s.name === 'db').sysvipc, 'PostgreSQL needs System V IPC');
+});

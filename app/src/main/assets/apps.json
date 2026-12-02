@@ -417,5 +417,54 @@
       "file": "/usr/local/share/stalwart.version",
       "target": "1.2.0/2.0.0"
     }
+  },
+  {
+    "id": "postgres",
+    "name": "PostgreSQL",
+    "description": "A PostgreSQL 18 database server for your own apps, on port 5433 (Immich keeps 5432), reachable from your network and tailnet. The web UI (pgweb) browses tables and runs SQL. Give each app its own database from SSH: pg-newdb <name>",
+    "port": 8432,
+    "size": "≈ 60 MB",
+    "install": "apk add --no-cache postgresql18 postgresql18-client postgresql18-contrib su-exec ca-certificates\n# pgweb, the web UI: a static build from GitHub, pinned and checked against its SHA-256 (Alpine has\n# no pgweb package). There is no ARMv7 build; the ARMv5 one runs on 32-bit phones.\nVER=0.17.0\ncase \"$(apk --print-arch)\" in\n  aarch64) A=linux_arm64; S=945cb05ed683e802274369f161afbb644947f9087184e4e52e9b2725f2c622e0 ;;\n  armv7)   A=linux_arm_v5; S=e2951e02d9248cf44c687b919d8ba9865f2b3aa7051b2cb40fadd67867e1d79e ;;\n  x86_64)  A=linux_amd64; S=042b70755a0ad0443ff91fe1116b89472da3b841122064942d8024297d4af9ad ;;\n  *) echo \"pgweb has no build for this CPU\"; exit 1 ;;\nesac\nif [ \"$(cat /usr/local/share/pgweb.version 2>/dev/null)\" != \"$VER\" ]; then\n  mkdir -p /tmp/pgweb-dl /usr/local/bin /usr/local/share\n  cd /tmp/pgweb-dl\n  wget -q -O pgweb.zip \"https://github.com/sosedoff/pgweb/releases/download/v$VER/pgweb_$A.zip\" || { echo \"Download failed: pgweb $VER\"; exit 1; }\n  echo \"$S  pgweb.zip\" | sha256sum -c - >/dev/null || { echo \"Checksum mismatch for pgweb $VER\"; exit 1; }\n  unzip -p pgweb.zip > /usr/local/bin/pgweb.new && [ -s /usr/local/bin/pgweb.new ] || { echo \"Unpacking pgweb failed\"; exit 1; }\n  chmod 755 /usr/local/bin/pgweb.new\n  mv /usr/local/bin/pgweb.new /usr/local/bin/pgweb\n  printf '%s' \"$VER\" > /usr/local/share/pgweb.version\n  cd /\n  rm -rf /tmp/pgweb-dl\nfi\ncat > /usr/local/bin/homedroid-postgres <<'SH'\n#!/bin/sh\n# Homedroid's launcher for PostgreSQL. Written by the PostgreSQL app's install script; edits are overwritten.\n# Creates the database cluster on first start (password from Homedroid, in $PGPASSWORD), then\n# serves it on port 5433 to the phone, your network and your tailnet. Immich keeps 5432 for itself.\nPGBIN=/usr/libexec/postgresql18\n[ -x \"$PGBIN/postgres\" ] || PGBIN=/usr/bin\nD=/var/lib/postgresql/18/data\n[ -n \"$PGPASSWORD\" ] || { echo \"No database password was passed in\"; exit 1; }\nmkdir -p /var/lib/postgresql /run/postgresql\nchown postgres:postgres /var/lib/postgresql /run/postgresql\n\nif [ ! -s \"$D/PG_VERSION\" ]; then\n  echo \"First start: creating the database cluster…\"\n  rm -rf \"$D\"\n  mkdir -p \"$D\"\n  chown postgres:postgres \"$D\"\n  chmod 700 \"$D\"\n  pw=/var/lib/postgresql/.initdb-pw\n  ( umask 077; printf '%s\\n' \"$PGPASSWORD\" > \"$pw\" )\n  chown postgres \"$pw\"\n  # Local socket logins (only processes on this phone) need no password; network logins,\n  # including from 127.0.0.1 (where Tailscale's connections arrive), always do.\n  su-exec postgres \"$PGBIN/initdb\" -D \"$D\" -U postgres --pwfile=\"$pw\" --encoding=UTF8 --no-locale \\\n    --auth-local=trust --auth-host=scram-sha-256\n  rc=$?\n  rm -f \"$pw\"\n  if [ $rc -ne 0 ]; then echo \"Creating the database cluster failed\"; rm -rf \"$D\"; exit 1; fi\n  cat >> \"$D/pg_hba.conf\" <<'HBA'\n\n# Added by Homedroid: password logins from your network and tailnet.\nhost    all             all             0.0.0.0/0               scram-sha-256\nhost    all             all             ::/0                    scram-sha-256\nHBA\nfi\n\n# After a crash or reboot the lock file can name a PID that now belongs to another app, which\n# PostgreSQL would take for a running server. Only a live postgres process counts.\nif [ -f \"$D/postmaster.pid\" ]; then\n  pid=$(head -n 1 \"$D/postmaster.pid\")\n  case \"$(tr '\\0' ' ' < \"/proc/$pid/cmdline\" 2>/dev/null)\" in\n    *postgres*) echo \"PostgreSQL is already running (pid $pid)\"; exit 1 ;;\n    *) rm -f \"$D/postmaster.pid\" ;;\n  esac\nfi\n\n# Android has no POSIX shared memory, hence mmap; System V IPC is emulated by proot (sysvipc).\nexec su-exec postgres \"$PGBIN/postgres\" -D \"$D\" -c listen_addresses='*' -c port=5433 \\\n  -c unix_socket_directories=/run/postgresql -c dynamic_shared_memory_type=mmap\nSH\nchmod +x /usr/local/bin/homedroid-postgres\ncat > /usr/local/bin/pg-newdb <<'SH'\n#!/bin/sh\n# pg-newdb <name>   create a database and a user called <name> with its own password\nn=$1\ncase $n in ''|-h|--help) sed -n '2s/^# //p' \"$0\"; exit 2 ;; esac\nprintf '%s' \"$n\" | grep -Eq '^[a-z_][a-z0-9_]{0,62}$' || { echo \"Use lowercase letters, digits and _ (starting with a letter)\" >&2; exit 2; }\nPSQL=/usr/libexec/postgresql18/psql\n[ -x \"$PSQL\" ] || PSQL=psql\npsql() { \"$PSQL\" -h /run/postgresql -p 5433 -U postgres -v ON_ERROR_STOP=1 -qAt \"$@\"; }\npsql -d postgres -c 'SELECT 1' >/dev/null 2>&1 || { echo 'PostgreSQL is not running: start the server in the Homedroid app.' >&2; exit 1; }\npw=$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 24)\npsql -d postgres -c \"CREATE ROLE \\\"$n\\\" LOGIN PASSWORD '$pw'\" &&\n  psql -d postgres -c \"CREATE DATABASE \\\"$n\\\" OWNER \\\"$n\\\"\" || exit 1\necho \"Database $n created. Connect with:\"\necho \"  host: this phone's address (LAN IP or Tailscale name), port 5433\"\necho \"  user: $n  password: $pw  database: $n\"\necho \"  postgres://$n:$pw@<phone-address>:5433/$n\"\nSH\nchmod +x /usr/local/bin/pg-newdb",
+    "uninstall": "apk del postgresql18 postgresql18-client postgresql18-contrib; rm -f /usr/local/bin/pgweb /usr/local/bin/homedroid-postgres /usr/local/bin/pg-newdb /usr/local/share/pgweb.version",
+    "data": [
+      "/var/lib/postgresql"
+    ],
+    "run": [],
+    "services": [
+      {
+        "name": "db",
+        "sysvipc": true,
+        "env": {
+          "PGPASSWORD": "{{secret}}"
+        },
+        "run": [
+          "/usr/local/bin/homedroid-postgres"
+        ]
+      },
+      {
+        "name": "web",
+        "env": {
+          "AUTH_PASS": "{{secret}}",
+          "DATABASE_URL": "postgres://postgres:{{secret}}@127.0.0.1:5433/postgres?sslmode=disable"
+        },
+        "run": [
+          "/bin/sh",
+          "-c",
+          "until [ -S /run/postgresql/.s.PGSQL.5433 ]; do sleep 1; done; echo \"PostgreSQL login: postgres / $AUTH_PASS\"; exec /usr/local/bin/pgweb --bind=0.0.0.0 --listen=8432 --skip-open --lock-session --url=\"$DATABASE_URL\" --auth-user=admin --auth-pass=\"$AUTH_PASS\""
+        ]
+      }
+    ],
+    "notice": {
+      "pattern": "PostgreSQL login: postgres / (\\S+)",
+      "text": "Database: port 5433, user postgres / $1 · Web UI login: admin / $1 · New database per app: pg-newdb <name>"
+    },
+    "update": {
+      "kind": "apk",
+      "packages": [
+        "postgresql18",
+        "postgresql18-client",
+        "postgresql18-contrib"
+      ]
+    }
   }
 ]
