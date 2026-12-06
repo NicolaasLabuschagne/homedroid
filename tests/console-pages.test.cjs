@@ -165,6 +165,115 @@ test('mock: deployment settings, hooks, uploads and pipelines', async t => {
   const started = (await r('deploys/my-blog/pipeline', 'POST')).data; assert.ok(started.run); assert.equal((await r('deploys/status-page/pipeline', 'POST')).status, 409);
   const created = (await r('deploys', 'POST', {name: 'up-site', source: 'upload', port: 3300, runtime: 'static'})).data; assert.match(created.token, /^hd_/); assert.equal(created.source, 'upload');
 });
+test('public addresses: names, chips and both deployment forms', () => {
+  assert.equal(H.publicNameValue('  Tailor '), 'tailor'); assert.equal(H.publicNameValue(null), '');
+  ctx.esc = s => String(s); ctx.icon = () => '';
+  assert.equal(H.publicChip({publicName: ''}), '');
+  assert.match(H.publicChip({publicName: 'tailor', publicUrl: 'https://tailor.tail1234.ts.net'}), /href="https:\/\/tailor\.tail1234\.ts\.net".*tailor\.tail1234\.ts\.net/);
+  assert.match(H.publicChip({publicName: 'tailor', publicError: 'Add a key'}), /title="Add a key".*needs attention/);
+  assert.match(H.publicChip({publicName: 'tailor'}), /setting up/);
+  assert.equal(html.match(/\$\{publicField\((x|d)\.publicName\)\}/g).length, 2);
+  assert.equal(html.match(/publicName: readPublic\((f|form)\)/g).length, 2);
+  assert.ok(html.includes("publicApp: b => publicAppDialog(findMod(b.dataset.id))"), 'module cards open the public address dialog');
+  assert.ok(html.includes('name="publicKey"') && html.includes('publicKey: f.publicKey.value.trim()'), 'Tailscale settings take the key');
+});
+test('deployments: folder for apps in a subfolder', () => {
+  assert.equal(H.folderValue(' /server/ '), 'server'); assert.equal(H.folderValue('apps\\web'), 'apps/web');
+  assert.equal(H.folderValue('./apps//web/'), 'apps/web'); assert.equal(H.folderValue(' / . '), ''); assert.equal(H.folderValue(null), '');
+  assert.equal(html.match(/\$\{folderField\((x|d)\.folder\)\}/g).length, 2);
+  assert.equal(html.match(/folder: readFolder\((f|form)\)/g).length, 2);
+});
+test('mock: deployment folder', async t => {
+  const r = await mock(t);
+  assert.equal((await r('deploys/my-blog/settings', 'POST', {folder: ' /server/ '})).data.folder, 'server');
+  assert.equal((await r('deploys')).data.find(x => x.id === 'my-blog').folder, 'server');
+  assert.equal((await r('deploys/my-blog/settings', 'POST', {folder: '../etc'})).status, 400);
+  assert.equal((await r('deploys/my-blog/settings', 'POST', {folder: ''})).data.folder, '');
+});
+test('move wizard: .env keys, missing variables and the request', () => {
+  assert.deepEqual([...H.dotenvKeys('# c\nPORT=1\nexport JWT_SECRET=x\nBAD LINE\n=x\nA_B=2')], ['PORT', 'JWT_SECRET', 'A_B']);
+  assert.deepEqual([...H.missingVars(['JWT_SECRET', 'GROQ_API_KEY'], 'JWT_SECRET=x')], ['GROQ_API_KEY']);
+  assert.deepEqual({...H.filledIn({A: ' 1 ', B: '', C: null})}, {A: '1'});
+  const s1 = {name: 'Tailor.ai', repo: 'https://github.com/me/tailor', branch: '', token: 't', pooler: 'postgresql://x', password: 'p@ss', env: 'A=1'};
+  const server = JSON.parse(JSON.stringify(H.migrateBody(s1, {kind: 'server', project: ' tailor_ai ', publicName: ' Tailor ', folder: '/server/', runtime: 'node', build: ' b ', start: ' s ', vars: {X: '1', Y: ''}, autoEnv: ['DATABASE_URL']})));
+  assert.deepEqual(server, {name: 'Tailor.ai', repo: 'https://github.com/me/tailor', branch: 'main', token: 't', github: false, pooler: 'postgresql://x', password: 'p@ss', kind: 'server', project: 'tailor_ai', publicName: 'tailor',
+    env: 'A=1', folder: 'server', runtime: 'node', build: 'b', start: 's', vars: {X: '1'}, autoEnv: ['DATABASE_URL']});
+  const supa = JSON.parse(JSON.stringify(H.migrateBody(s1, {kind: 'supabase', project: 'bloom', publicName: 'mysupabase', siteUrl: ' https://x ', functions: ['f'], secrets: {K: 'v', E: ''}})));
+  assert.equal(supa.kind, 'supabase'); assert.deepEqual(supa.secrets, {K: 'v'}); assert.equal(supa.siteUrl, 'https://x'); assert.equal(supa.env, undefined);
+  assert.ok(html.includes('data-act="moveApp"') && html.includes('moveApp: () => moveApp(),'));
+  // Picked from the connected GitHub: the phone's stored token is used, never one from the form.
+  const picked = JSON.parse(JSON.stringify(H.migrateBody({...s1, github: true}, {kind: 'server'})));
+  assert.equal(picked.github, true); assert.equal(picked.token, '');
+  // When Supabase couldn't be read, moving goes ahead without the data instead of failing at the copy.
+  assert.ok(html.includes("migrateBody(src?.error ? {...s1, pooler: '', password: ''} : s1,"));
+  // Back and Try again reopen the details screen filled in.
+  assert.ok(html.includes('data-act="moveBack"') && html.includes("moveBack: () => { $('#modal').close(); moveApp(move.s1 || {}); },"));
+  assert.ok(html.includes("addEventListener('close', () => moveApp(move.s1 || {}), {once: true})"));
+  assert.ok(html.includes('ghConnect: () =>') && html.includes('async ghDisconnect()') && html.includes('name="ghRepo"') && html.includes('name="ghBranch"'));
+  assert.ok(html.includes("if (dep.migrating && job && !job.running) { dep.migrating = false; moveDone(); }"), 'the outcome opens when the job ends');
+});
+test('mock: move wizard inspects, refuses without the modules, then moves both kinds', async t => {
+  const r = await mock(t);
+  const done = async () => { for (let i = 0; i < 400 && (await r('job')).data.running; i++) await new Promise(res => setTimeout(res, 5)); };
+  assert.equal((await r('migrate/inspect', 'POST', {repo: 'github.com/me/app'})).status, 400);
+  assert.match((await r('migrate/inspect', 'POST', {repo: 'https://github.com/me/app', pooler: 'postgresql://u:[YOUR-PASSWORD]@h/db'})).data.error, /password/);
+  const ins = (await r('migrate/inspect', 'POST', {name: 'Tailor.ai', repo: 'https://github.com/me/tailor', pooler: 'postgresql://u:[YOUR-PASSWORD]@h/db', password: 'p@ss'})).data;
+  assert.equal(ins.plan.kind, 'server'); assert.equal(ins.project, 'tailor_ai'); assert.equal(ins.publicName, 'tailor-ai'); assert.equal(ins.source.users, 3);
+  assert.match((await r('migrate/inspect', 'POST', {repo: 'https://github.com/me/tailor', pooler: 'postgresql://u:[YOUR-PASSWORD]@h/db', password: 'wrong'})).data.source.error, /authentication failed/);
+  const body = {name: 'Tailor.ai', repo: 'https://github.com/me/tailor', kind: 'server', project: 'tailor_ai', publicName: 'tailor', folder: '', runtime: 'node', build: 'b', start: 's', vars: {GROQ_API_KEY: 'g'}};
+  assert.match((await r('migrate/run', 'POST', body)).data.error, /PostgreSQL/);
+  for (const m of ['postgres', 'supabase']) { assert.equal((await r(`modules/${m}/install`, 'POST')).status, 200); await done(); }
+  assert.equal((await r('migrate/run', 'POST', {...body, kind: 'nope'})).status, 400);
+  assert.equal((await r('migrate/run', 'POST', {...body, project: 'Bad Name'})).status, 400);
+  assert.equal((await r('migrate/run', 'POST', body)).status, 200); await done();
+  const res = (await r('migrate/result')).data;
+  assert.equal(res.ok, true); assert.equal(res.deploy, 'tailor-ai'); assert.equal(res.url, 'https://tailor.tail1234.ts.net');
+  const dep = (await r('deploys')).data.find(d => d.id === 'tailor-ai'); assert.equal(dep.publicName, 'tailor');
+  assert.match((await r('migrate/run', 'POST', body)).data.error, /already a deployment/);
+  // A Supabase app: the module gets the public address and every project is served under it.
+  assert.equal((await r('migrate/run', 'POST', {name: 'Bloom', repo: 'https://github.com/me/bloom', kind: 'supabase', project: 'bloom', publicName: 'mysupabase', functions: ['read-document'], secrets: {GROQ_API_KEY: 'g'}})).status, 200); await done();
+  const sres = (await r('migrate/result')).data;
+  assert.equal(sres.kind, 'supabase'); assert.equal(sres.change[0].value, 'https://mysupabase.tail1234.ts.net/bloom');
+  assert.equal((await r('modules')).data.apps.find(a => a.id === 'supabase').publicName, 'mysupabase');
+});
+test('mock: GitHub connects with a device code, then lists repositories and branches', async t => {
+  const r = await mock(t);
+  assert.equal((await r('github')).data.connected, false);
+  assert.equal((await r('github/repos')).status, 409);
+  assert.match((await r('github/connect', 'POST')).data.error, /Client ID/);
+  assert.equal((await r('github/client', 'POST', {clientId: 'bad'})).status, 400);
+  assert.equal((await r('github/client', 'POST', {clientId: 'Iv23liAbCdEf123456'})).data.clientId, 'Iv23liAbCdEf123456');
+  const c = (await r('github/connect', 'POST')).data; assert.match(c.userCode, /^[A-Z]{4}-[A-Z]{4}$/); assert.equal(c.verificationUri, 'https://github.com/login/device');
+  const s = (await r('github')).data; assert.equal(s.connected, true); assert.equal(s.login, 'demo-user');
+  const repos = (await r('github/repos')).data.repos; assert.ok(repos.some(x => x.private));
+  assert.equal((await r('github/branches?repo=demo-user/bloom')).data.branches[0], 'master');
+  assert.equal((await r('github/branches?repo=../etc')).status, 400);
+  assert.equal((await r('github/disconnect', 'POST')).data.connected, false);
+  assert.match((await r('migrate/inspect', 'POST', {repo: 'https://github.com/demo-user/tailor', github: true})).data.error, /isn't connected/);
+});
+test('mock: public addresses for apps and deployments', async t => {
+  const r = await mock(t);
+  // Without the key for public addresses, a public name waits with a clear message.
+  const made = (await r('deploys', 'POST', {name: 'tailor', source: 'upload', port: 3500, runtime: 'node', publicName: ' Tailor '})).data;
+  assert.equal(made.publicName, 'tailor');
+  let list = (await r('deploys')).data;
+  assert.match(list.find(x => x.id === 'tailor').publicError, /reusable auth key/);
+  assert.equal((await r('tailscale', 'POST', {publicKey: 'tskey-auth-x'})).status, 200);
+  assert.equal((await r('tailscale')).data.hasPublicKey, true);
+  assert.equal((await r('tailscale')).data.publicKey, undefined, 'the key is never sent back');
+  list = (await r('deploys')).data;
+  assert.equal(list.find(x => x.id === 'tailor').publicUrl, 'https://tailor.tail1234.ts.net');
+  // One owner per name; the phone's own name and bad names are refused.
+  assert.equal((await r('modules/jellyfin/public', 'POST', {name: 'tailor'})).status, 400);
+  assert.equal((await r('modules/jellyfin/public', 'POST', {name: (await r('tailscale')).data.hostname})).status, 400);
+  assert.equal((await r('modules/jellyfin/public', 'POST', {name: 'bad_name'})).status, 400);
+  assert.equal((await r('modules/jellyfin/public', 'POST', {name: 'movies'})).data.publicName, 'movies');
+  const jf = (await r('modules')).data.apps.find(x => x.id === 'jellyfin');
+  assert.equal(jf.publicUrl, 'https://movies.tail1234.ts.net');
+  assert.equal((await r('deploys/my-blog/settings', 'POST', {publicName: 'movies'})).status, 400);
+  assert.equal((await r('deploys/tailor/settings', 'POST', {publicName: ''})).data.publicName, '');
+  assert.equal((await r('modules/jellyfin/public', 'POST', {name: null})).data.publicName, '');
+});
 test('mock: Tailscale Funnel for deployments', async t => {
   const r = await mock(t);
   assert.equal((await r('deploys')).data.find(x => x.id === 'my-blog').funnel, null);

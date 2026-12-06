@@ -173,7 +173,7 @@ each module card, and the phone app on each app.
 | AdGuard Home | 40–100 MB | low | Bigger blocklists use more memory. |
 | Mail (Stalwart) | 80–200 MB | low | Spam checks add a little for each message. |
 | PostgreSQL | 60–200 MB | low | Grows with the size and activity of your apps' databases; busy during large queries and imports. |
-| Supabase (lite) | 70–120 MB per project | low | Per project: GoTrue about 20–40 MB and PostgREST about 30–60 MB, plus a shared gateway; busy only while your apps make requests. |
+| Supabase (lite) | 70–120 MB per project | low | Per project: GoTrue about 20–40 MB and PostgREST about 30–60 MB, plus a shared gateway and 40–80 MB for each edge function; busy only while your apps make requests. |
 
 Homedroid itself takes about 75 MB. As a rule of thumb, a phone with 3 GB of RAM runs the file
 server, Jellyfin, qBittorrent and a few small services comfortably. Add the whole media
@@ -311,9 +311,12 @@ variables as needed; apps receive `$PORT`. A failed build keeps the previous ver
 Auto-deploy checks the branch every five minutes. The runtime backend supports Node.js,
 Python, Go, PHP, Bun, Deno and static sites.
 
-No domain? Set **Public on the internet** to a Tailscale Funnel port (10000 or 8443) in a
-deployment's settings: anyone can then open it at `https://<phone>.ts.net:<port>` without Tailscale,
-and your home IP stays hidden. Turn on the Tailscale module and allow Funnel for your tailnet first.
+No domain? Give a deployment, or an installed app (its **Public address** button), its **own public
+address**: a name like `tailor` becomes `https://tailor.<tailnet>.ts.net`, open to anyone without
+Tailscale, with your home IP hidden. Each one runs as its own small Tailscale device on the phone, so
+there's no limit on how many you publish. Turn on the Tailscale module, allow Funnel in your tailnet
+policy, and save a reusable auth key under **Key for public addresses** in its settings. A deployment
+can also share the phone's own address on Funnel port 10000 or 8443.
 
 The dashboard also has pages for verified domains and path routes, DuckDNS/Cloudflare dynamic
 DNS, firewall rules and request logs. Deploy from ZIP/tar archives or CI with per-deployment tokens. Hooks
@@ -323,6 +326,19 @@ stops the deploy. Rolling deployment and load balancing target paired cluster ph
 deployment has a Pipelines tab with run history and per-step timings.
 
 [Deploy hooks, archive uploads and pipeline examples](docs/guides/deploy-hooks.md).
+
+**Move an app here** (Deployments) moves an app off Supabase, Vercel or GitHub Pages in one go. Give it the
+GitHub repository (and a read-only token if it's private), Supabase's Session pooler string as Supabase
+shows it plus the database password in its own box, the app's `.env` and a public name. Homedroid reads the
+repository and shows the plan before anything happens. An app with its own server gets a database, a
+copy of its tables and data, a deployment (subfolder, Prisma and migrations handled) and its own public
+address. A supabase-js app gets a Supabase (lite) project with its users, data, security rules and edge
+functions. It ends with the values to change in the app. Supabase itself is only read.
+
+**Connect GitHub** in the wizard to pick the repository and branch from a list, private ones included. It
+signs in with a GitHub App of your own that can only read your repositories (Contents: Read-only, Device
+Flow on, token expiry off): Homedroid shows a code to enter at github.com/login/device, and the phone keeps
+the token encrypted. It only contacts GitHub when you connect or open the wizard.
 Load balancing has emulator verification, not verification across two physical phones.
 
 ## Local AI, MCP and databases
@@ -359,8 +375,10 @@ copies the users (with their passwords), tables, data and row-level security rul
 Your app then only needs a new `SUPABASE_URL` and anon key. Each project is at
 `https://<phone>.ts.net:8443/<name>` over Tailscale; turn on MagicDNS and HTTPS certificates for
 your tailnet. Pages on one origin (all your GitHub Pages sites, for example) share browser storage,
-so give each app its own `auth.storageKey` in `createClient`. Storage, Realtime and Edge Functions
-are not included.
+so give each app its own `auth.storageKey` in `createClient`. Edge Functions run unchanged in Deno, at
+`/<name>/functions/v1/<function>` with Supabase's JWT check: `supa functions deploy <name> <repo>`
+copies a repo's `supabase/functions` in, `supa secrets set <name> KEY=value` stores their API keys,
+then restart the module. Storage and Realtime are not included.
 
 <p>
   <img src="docs/screenshots/dashboard-databases-dark.png" width="440" alt="Homedroid Databases page with a SQLite schema diagram of tables and foreign keys">

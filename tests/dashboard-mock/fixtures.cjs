@@ -299,7 +299,7 @@ const services = p => serviceList(p).map(n => daemon(p, n));
 
 function tailscaleJson(p) {
   const t = p.tailscale;
-  return {enabled: p.core.tailscale, hostname: t.hostname, hasAuthKey: t.hasAuthKey, exitNode: t.exitNode, routes: t.routes, tags: t.tags,
+  return {enabled: p.core.tailscale, hostname: t.hostname, hasAuthKey: t.hasAuthKey, hasPublicKey: !!t.hasPublicKey, exitNode: t.exitNode, routes: t.routes, tags: t.tags,
     serve: t.serve, proxy: t.proxy, proxyPort: 1055,
     status: !p.core.tailscale ? {state: 'Stopped'} : t.loggedOut
       ? {error: null, state: 'NeedsLogin', authUrl: 'https://login.tailscale.com/a/1a2b3c4d5e6f', ips: [], dnsName: '', tailnet: '', peers: 0, peersOnline: 0, version: '1.90.4'}
@@ -326,7 +326,7 @@ function modules(p) {
     const def = a.def;
     const shared = def.storage?.shared ? p.apps.filter(x => x !== a && x.installed && x.def.storage?.shared === def.storage.shared).map(x => x.def.name) : [];
     const o = {id: def.id, name: def.name, description: def.description, port: def.port, size: def.size || '', kind: 'app',
-      installed: a.installed, enabled: a.enabled, storageLabel: def.storage?.label ?? null, storageDir: a.storageDir, sharedWith: shared};
+      installed: a.installed, enabled: a.enabled, storageLabel: def.storage?.label ?? null, storageDir: a.storageDir, sharedWith: shared, ...publicJson(p, a.publicName)};
     if (a.installed) o.update = a.update || {status: 'unknown', installedVersion: null, availableVersion: null, error: null, checkedAt: Math.floor(now() / 1000)};
     if (a.installed && a.enabled && def.id === 'qbittorrent') o.notice = 'Web UI login: admin / Xk3pQ9mZ2 (temporary; set your own under Tools → Options → Web UI)';
     if (a.installed && a.enabled && def.id === 'adguard') o.notice = 'Web UI login: admin / hd7Tq2Lw · DNS on port 1053; open the setup guide to point your devices at it';
@@ -348,13 +348,30 @@ function deployJson(p, x, withState = true) {
   const dmn = daemon(p, 'deploy-' + x.id);
   const o = {id: x.id, name: x.name, repo: (x.repo || '').replace(/:\/\/[^@/]+@/, '://***@'), branch: x.branch, port: x.port, runtime: x.runtime, build: x.build,
     start: x.start, env: Object.fromEntries(Object.keys(x.env).map(k => [k, '***'])), autoDeploy: x.autoDeploy,
-    source: x.source || 'git', replicated: !!x.replicated, replica: !!x.replica, balanced: x.balanced || null, pipeline: x.pipeline || [], funnel: x.funnel || null,
+    source: x.source || 'git', replicated: !!x.replicated, replica: !!x.replica, balanced: x.balanced || null, pipeline: x.pipeline || [], funnel: x.funnel || null, folder: x.folder || '', ...publicJson(p, x.publicName),
     hasToken: !!x.token, hasWebhookSecret: !!x.webhookSecret,
     hooks: {deploy: `/hooks/deploy/${x.id}`, artifact: `/hooks/deploy/${x.id}/artifact`, github: `/hooks/github/${x.id}`},
     state: dmn?.state || 'stopped', restarts: dmn?.restarts || 0};
   return withState ? {...o, commit: x.commit, detected: x.detected, error: x.error} : o;
 }
 const deploys = p => p.deploys.map(x => deployJson(p, x));
+/** A public address as the phone reports it: live once Tailscale is on and a key for public addresses is saved. */
+function publicJson(p, name) {
+  if (!name) return {publicName: '', publicUrl: null, publicError: null};
+  if (!p.core.tailscale) return {publicName: name, publicUrl: null, publicError: 'Its Tailscale process isn\'t running'};
+  if (!p.tailscale.hasPublicKey) return {publicName: name, publicUrl: null, publicError: 'Add a reusable auth key for public addresses in the Tailscale settings'};
+  return {publicName: name, publicUrl: `https://${name}.tail1234.ts.net`, publicError: null};
+}
+/** Mirrors TailscaleCore.publicNameError: the normalised name, or throws a message when refused. */
+function publicName(p, owner, v) {
+  const name = String(v ?? '').trim().toLowerCase();
+  if (!name) return '';
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) throw new Error(`Use lowercase letters, digits and dashes for the public name (it becomes https://${name}.<tailnet>.ts.net)`);
+  if (name === p.tailscale.hostname.toLowerCase()) throw new Error(`${name} is the phone's own Tailscale name; pick another`);
+  const taken = [...p.deploys.filter(x => x.publicName).map(x => [x.publicName, `deploy:${x.id}`]), ...p.apps.filter(a => a.publicName).map(a => [a.publicName, `app:${a.def.id}`])];
+  if (taken.some(([n, o]) => n === name && o !== owner)) throw new Error(`Another app or deployment already has the public name ${name}`);
+  return name;
+}
 /** Mirrors TailscaleCore.funnelError: a deployment's Funnel port, or null; throws a message when refused. */
 function funnelPort(p, id, v) {
   if (v === null || v === undefined || v === '' || v === 0) return null;
@@ -560,7 +577,7 @@ module.exports = {
   MACRO_ASSET_IDS, macroAssets, macroLooks,
   ASSETS, VERSION, CORE, AI_CATALOG, now, rand, pick, hex, clamp,
   createPhone, createCluster, startJob, installLines, bump, walk, treeSize,
-  status, services, serviceList, daemon, modules, job, deploys, deployJson, funnelPort, settings, logs, tailscaleJson,
+  status, services, serviceList, daemon, modules, job, deploys, deployJson, funnelPort, publicName, settings, logs, tailscaleJson,
   aiJson, aiModels, aiAlias, routinesJson, nextRun, wolJson, networkJson, cameraJson, cameraState, updateJson,
   frame, pcm, wav, crc32, serviceNames,
 };

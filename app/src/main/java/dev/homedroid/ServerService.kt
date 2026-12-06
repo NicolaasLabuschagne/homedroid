@@ -60,6 +60,15 @@ class ServerService : Service() {
             ctx.startForegroundService(Intent(ctx, ServerService::class.java).setAction(ACTION_RESTART))
         }
 
+        /**
+         * Starts the services that should run but don't (a new deployment, a new public address)
+         * and stops the ones that shouldn't, without restarting the others; a full restart if
+         * the server isn't running.
+         */
+        fun syncServices(ctx: Context) {
+            current?.let { s -> s.worker.execute { s.syncNow() } } ?: restart(ctx)
+        }
+
         fun install(ctx: Context, app: AppDef) = startJob(ctx, ACTION_INSTALL, app)
 
         /** Brings [app] to the newest version: its Alpine packages, images and install script. Data is kept. */
@@ -234,7 +243,10 @@ class ServerService : Service() {
         val cfg = Config(this)
         supervisor = Supervisor(paths, Services.enabled(this, paths, cfg)).also { it.start() }
         // tailscaled keeps its own state, but settings changed while it was off still need applying.
-        if (cfg.tailscaleEnabled) Thread({ Tailscale.forPhone(this, paths, cfg).apply() }, "tailscale-up").apply { isDaemon = true; start() }
+        if (cfg.tailscaleEnabled) Thread({
+            Tailscale.forPhone(this, paths, cfg).apply()
+            PublicSites(this, paths, cfg).applyAll()
+        }, "tailscale-up").apply { isDaemon = true; start() }
     }
 
     /** Builds (and pipelines, and rolls out) or deletes deployment [id]; returns the error, or null. */
@@ -253,7 +265,7 @@ class ServerService : Service() {
                 if (rc == 0) ops.runPipeline(d, "deploy") else "build exited with $rc"
             } else {
                 deploys.remove(d.id)
-                worker.submit { shutdown(); launch() }.get()
+                worker.submit { syncNow() }.get()
                 deploys.removeFiles(d, alpine)
                 null
             }
@@ -263,7 +275,7 @@ class ServerService : Service() {
         // A failed build or pipeline keeps the previous version running.
         if (deploy && error == null) {
             val running = supervisor?.daemons?.firstOrNull { it.spec.name == d.service }
-            if (running != null) running.restart() else worker.execute { shutdown(); launch() }
+            if (running != null) running.restart() else worker.execute { syncNow() }
             if (d.replicated) error = ops.rollout(d)
         }
         Jobs.finish(error)
@@ -575,6 +587,18 @@ class ServerService : Service() {
         if (deleteLibrary && library != null && library.isDirectory) {
             Jobs.line("Deleting everything in the library")
             library.listFiles().orEmpty().forEach(alpine::removeGuestHost)
+        }
+    }
+
+    /** See [syncServices]. Runs on [worker]. */
+    private fun syncNow() {
+        val sv = supervisor ?: return launch()
+        val paths = Paths(this)
+        val cfg = Config(this)
+        val started = sv.sync(Services.enabled(this, paths, cfg))
+        // A new public address's identity signs in and publishes once its tailscaled is up.
+        if (cfg.tailscaleEnabled && started.any { it.startsWith("tailscaled-public-") || it.startsWith("deploy-") }) {
+            Thread({ runCatching { PublicSites(this, paths, cfg).applyAll() } }, "public-sites").apply { isDaemon = true; start() }
         }
     }
 

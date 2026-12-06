@@ -1464,6 +1464,7 @@ textarea.pem { min-height: 130px; resize: vertical; white-space: pre; overflow: 
     <section data-view="deploys" class="hidden">
       <div class="page-head">
         <div class="grow"><h1>Deployments</h1><div class="sub">Web apps from Git, built and run on the phone: Node.js, Python and static sites.</div></div>
+        <button class="btn" data-act="moveApp"><svg class="i"><use href="#i-upload"/></svg>Move an app here</button>
         <button class="btn primary" data-act="newDeploy"><svg class="i"><use href="#i-plus"/></svg>New deployment</button>
       </div>
       <div id="depJob"></div>
@@ -2359,6 +2360,7 @@ function modCard(x) {
   if (x.port) chips.push(`<span class="chip">${icon('port')}Port ${x.port}</span>`);
   if (x.size) chips.push(`<span class="chip">${icon('download')}${esc(x.size)}</span>`);
   if (x.storageLabel) chips.push(`<span class="chip" title="${esc(x.storageDir || 'Inside the app')}">${icon('disk')}<span class="ellipsis">${esc(x.storageLabel)}: ${esc(x.storageDir || 'inside the app')}</span></span>`);
+  if (x.kind === 'app' && x.installed && x.publicName) chips.push(publicChip(x));
   const openable = x.installed && x.enabled && x.state === 'running' && x.port && x.id !== 'ssh' && x.id !== 'ai';
   return `<div class="card mod">
     <div class="mod-head">
@@ -2369,8 +2371,9 @@ function modCard(x) {
     <div class="desc">${esc(x.description)}</div>
     ${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}
     ${modResources(x.resources)}
-    ${x.notice ? `<div class="notice">${icon('alert')}<span>${esc(x.notice)}</span></div>` : ''}
+    ${x.notice ? `<div class="notice info">${icon('key')}<span>${esc(x.notice)}</span></div>` : ''}
     ${x.kind === 'app' && x.installed && x.update?.status === 'error' ? `<div class="notice">${icon('alert')}<span>Couldn't check for updates: ${esc(x.update.error || 'check failed')}</span></div>` : ''}
+    ${x.kind === 'app' && x.installed && x.publicName && x.publicError ? `<div class="notice">${icon('alert')}<span>Public address: ${esc(x.publicError)}</span></div>` : ''}
     ${x.id === 'tailscale' && x.enabled ? tailscaleInfo(x.tailscale) : ''}
     <div class="mod-foot">
       ${!x.installed ? `<button class="btn primary sm" data-act="install" data-id="${esc(x.id)}" ${busy ? 'disabled' : ''}>${icon('download')}Install</button>` : ''}
@@ -2383,6 +2386,7 @@ function modCard(x) {
       ${GUIDES[x.id] ? `<button class="btn ghost sm" data-act="guide" data-id="${esc(x.id)}">${icon('book')}Setup guide</button>` : ''}
       ${videoGuideLink(x.id)}
       ${x.kind === 'app' && x.installed ? `
+        <button class="btn sm" data-act="publicApp" data-id="${esc(x.id)}">${icon('external')}Public address</button>
         ${modUpdateBtn(x, busy)}
         <button class="btn ghost sm" style="margin-left:auto" data-act="clearMod" data-id="${esc(x.id)}" ${busy ? 'disabled' : ''}>Clear data</button>
         <button class="btn ghost sm danger" data-act="removeMod" data-id="${esc(x.id)}" ${busy ? 'disabled' : ''}>${icon('trash')}Remove</button>` : ''}
@@ -2406,6 +2410,16 @@ async function renderModules() {
   setHTML($('#modApps'), modules.apps.map(modCard).join(''));
 }
 const findMod = id => [...modules.core, ...modules.apps].find(x => x.id === id);
+// Its own https://<name>.<tailnet>.ts.net address, from an extra Tailscale identity (PublicSites on the phone).
+const publicHint = 'Its own address on the internet: https://&lt;name&gt;.&lt;tailnet&gt;.ts.net, through Tailscale Funnel. Needs the Tailscale module on and a reusable key for public addresses in its settings. Leave empty for none.';
+function publicAppDialog(x) {
+  formDialog({title: `Public address for ${x.name}`, confirm: 'Save', body: `
+    <label class="field">Public name<input name="publicName" value="${esc(x.publicName || '')}" placeholder="${esc(x.id)}" maxlength="63" spellcheck="false" autocomplete="off"><span class="hint">${publicHint}</span></label>`,
+    submit: async form => {
+      await api(`modules/${encodeURIComponent(x.id)}/public`, {method: 'POST', body: {name: publicNameValue(form.elements.publicName.value)}});
+      toast('Saved; the address is ready in a minute'); refresh();
+    }});
+}
 function libraryCheck(x) {
   if (!x.storageLabel) return [];
   const shared = x.sharedWith?.length ? ` ${x.sharedWith.join(', ')} uses it too.` : '';
@@ -2505,6 +2519,9 @@ function tailscaleDialog(turnOn) {
         <span class="hint" style="font-weight:400">How the phone shows up in your tailnet. With MagicDNS, other devices reach it as <span class="mono">http://<span data-host></span>:8800</span>.</span></label>
       <label class="field">Auth key (optional)<input name="authKey" type="password" autocomplete="off" spellcheck="false" placeholder="${t.hasAuthKey ? 'Saved; leave empty to keep it' : 'tskey-auth-…, or leave empty to log in with a link'}"></label>
       ${t.hasAuthKey ? `<label class="check"><input type="checkbox" name="clearAuthKey"><span>Forget the saved auth key</span></label>` : ''}
+      <label class="field">Key for public addresses (optional)<input name="publicKey" type="password" autocomplete="off" spellcheck="false" placeholder="${t.hasPublicKey ? 'Saved; leave empty to keep it' : 'A reusable tskey-auth-…'}">
+        <span class="hint" style="font-weight:400">Apps and deployments with their own public address each join your tailnet as a device of their own, signed in with this key. Create a <b>reusable</b> key in the admin console (Settings → Keys).</span></label>
+      ${t.hasPublicKey ? `<label class="check"><input type="checkbox" name="clearPublicKey"><span>Forget the saved key for public addresses</span></label>` : ''}
       <label class="field">HTTPS address for this dashboard<select name="serve">
         <option value="off">Off</option>
         <option value="tailnet">Tailnet only (Tailscale Serve)</option>
@@ -2529,6 +2546,7 @@ function tailscaleDialog(turnOn) {
   return new Promise(resolve => {
     dlg.onclose = () => resolve(dlg.returnValue !== 'ok' ? null : {
       hostname: f.hostname.value.trim(), authKey: f.authKey.value.trim(), clearAuthKey: !!f.clearAuthKey?.checked,
+      publicKey: f.publicKey.value.trim(), clearPublicKey: !!f.clearPublicKey?.checked,
       serve: f.serve.value, exitNode: f.exitNode.checked, routes: f.routes.value, tags: f.tags.value, proxy: f.proxy.checked,
     });
     dlg.returnValue = '';
@@ -2705,6 +2723,7 @@ async function renderDeploys() {
   const [, id, rawTab, runId] = hashParts();
   const [list, job] = await Promise.all([api('deploys'), api('job')]);
   renderJob(job, $('#depJob'));
+  if (dep.migrating && job && !job.running) { dep.migrating = false; moveDone(); }
   dep.list = list;
   $('#depListView').classList.toggle('hidden', !!id); $('#depDetail').classList.toggle('hidden', !id);
   POLL.deploys = 6000;
@@ -2736,6 +2755,7 @@ function depChips(x) {
   else if (x.replicated) chips.push(`<span class="chip" title="Rolled out to the other phones after each deploy">${icon('cluster')}Replicated</span>`);
   if (x.balanced) chips.push(`<span class="chip" title="Load balanced: ${esc(x.balanced.policy)}">${icon('net')}Balanced on :${x.balanced.port}</span>`);
   if (x.funnel) chips.push(`<span class="chip" title="On the internet through Tailscale Funnel">${icon('external')}Public on :${x.funnel}</span>`);
+  if (x.publicName) chips.push(publicChip(x));
   if (x.pipeline?.length) chips.push(`<span class="chip">${icon('flow')}${x.pipeline.length} pipeline ${x.pipeline.length === 1 ? 'step' : 'steps'}</span>`);
   return chips.join('');
 }
@@ -2776,9 +2796,11 @@ function depOverview(d) {
       ${fact('Commit', d.commit ? `<span class="mono">${esc(d.commit.slice(0, 12))}</span>` : '<span class="muted">Not built yet</span>')}
       ${fact('Runtime', esc(runtimeName(d.runtime)) + (d.runtime === 'auto' && d.detected ? ` → ${esc(runtimeName(d.detected))}` : ''))}
       ${fact('Port', `${d.port} · <a href="${appUrl(d.port)}" target="_blank" rel="noopener">${esc(appUrl(d.port))}</a>`)}
+      ${d.folder ? fact('Folder', `<span class="mono">${esc(d.folder)}</span>`) : ''}
       ${d.build ? fact('Build', `<span class="mono">${esc(d.build)}</span>`) : ''}${d.start ? fact('Start', `<span class="mono">${esc(d.start)}</span>`) : ''}
       ${fact('Environment', Object.keys(d.env || {}).length ? Object.keys(d.env).map(k => `<span class="chip mono">${esc(k)}</span>`).join(' ') : '<span class="muted">None</span>')}
       ${fact('Cluster', d.replica ? 'Replica of another phone' : d.replicated ? 'Rolled out to the other phones after each deploy' : 'Only on this phone')}
+      ${fact('Own public address', d.publicName ? (d.publicUrl ? `<a href="${esc(d.publicUrl)}" target="_blank" rel="noopener">${esc(d.publicUrl)}</a>` : `${esc(d.publicName)} · <span class="muted">${esc(d.publicError || 'setting up…')}</span>`) : '<span class="muted">None</span>')}
       ${fact('Public address', d.funnel ? `<a href="${esc(funnelUrl(d.funnel))}" target="_blank" rel="noopener">${esc(funnelUrl(d.funnel))}</a> · Tailscale Funnel` : '<span class="muted">Off: only on your network and tailnet</span>')}
       ${fact('Load balancer', d.balanced ? `Port ${d.balanced.port} · ${esc((POLICIES.find(p => p[0] === d.balanced.policy) || [0, d.balanced.policy])[1])} · health check ${esc(d.balanced.healthUri)} every ${d.balanced.interval} s` : '<span class="muted">Off</span>')}
       ${fact('Pipeline', d.pipeline?.length ? d.pipeline.map(s => esc(s.name)).join(' → ') : '<span class="muted">No steps in settings</span>')}
@@ -2810,6 +2832,10 @@ function funnelUrl(port) {
 const funnelField = cur => `<label class="field">Public on the internet<select name="funnel"><option value="">Off</option>${[10000, 8443].map(p => `<option value="${p}" ${cur === p ? 'selected' : ''}>Tailscale Funnel · port ${p}</option>`).join('')}</select>` +
   `<span class="hint">Anyone can open it at https://&lt;phone&gt;.ts.net:&lt;port&gt; without Tailscale. Needs the Tailscale module on, and Funnel allowed for your tailnet.</span></label>`;
 const readFunnel = f => funnelValue(f.elements.funnel.value);
+const publicField = cur => `<label class="field">Own public address<input name="publicName" value="${esc(cur || '')}" placeholder="my-app" maxlength="63" spellcheck="false" autocomplete="off"><span class="hint">${publicHint}</span></label>`;
+const readPublic = f => publicNameValue(f.elements.publicName.value);
+const folderField = cur => `<label class="field">Folder (optional)<input name="folder" class="mono" value="${esc(cur || '')}" placeholder="server" spellcheck="false" autocomplete="off"><span class="hint">For a project that keeps the app in a subfolder, like <span class="mono">server</span> or <span class="mono">apps/web</span>. It's built and run from there. Leave empty for the top.</span></label>`;
+const readFolder = f => folderValue(f.elements.folder.value);
 function depSettings(d) {
   if (d.replica) return notice('info', 'This is a copy that another phone in the cluster rolled out here, so its settings can only be changed on that phone.');
   const git = d.source === 'git';
@@ -2818,7 +2844,9 @@ function depSettings(d) {
       <label class="field">Runtime<select name="runtime">${RUNTIMES.map(([v, n]) => `<option value="${v}" ${v === d.runtime ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <label class="field">Build command<input name="build" class="mono" value="${esc(d.build)}" placeholder="npm run build" spellcheck="false"></label>
       <label class="field">Start command<input name="start" class="mono" value="${esc(d.start)}" placeholder="npm start" spellcheck="false"></label>
-      ${funnelField(d.funnel)}</div>
+      ${funnelField(d.funnel)}
+      ${publicField(d.publicName)}
+      ${folderField(d.folder)}</div>
     ${git ? `<label class="check"><input type="checkbox" name="autoDeploy" ${d.autoDeploy ? 'checked' : ''}><span>Redeploy when the branch changes <span class="hint">(checked every 5 minutes)</span></span></label>` : ''}
     <div><b>Environment variables</b><div class="hint" style="margin:4px 0 8px">${Object.keys(d.env || {}).length ? `Saved: ${Object.keys(d.env).map(k => `<span class="mono">${esc(k)}</span>`).join(', ')}. The phone never shows their values.` : 'None saved.'}</div>
       <label class="check"><input type="checkbox" name="envOn" data-change="depEnv"><span>Replace the variables<br><span class="hint">Saving then replaces the whole list. Type every value you want to keep, because the old ones can’t be read back.</span></span></label>
@@ -2834,7 +2862,7 @@ document.addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target, d = dep.cur, btn = $('#depSave'), err = $('#depSetErr');
   const body = {runtime: f.elements.runtime.value, build: f.elements.build.value.trim(), start: f.elements.start.value.trim(), replicated: f.elements.replicated.checked,
-    balanced: readBalance(f), pipeline: readSteps($('#depSteps')), funnel: readFunnel(f)};
+    balanced: readBalance(f), pipeline: readSteps($('#depSteps')), funnel: readFunnel(f), publicName: readPublic(f), folder: readFolder(f)};
   if (d.source === 'git') { body.branch = f.elements.branch.value.trim() || 'main'; body.autoDeploy = f.elements.autoDeploy.checked; }
   if (f.elements.envOn.checked) body.env = envToMap(f.elements.env.value);
   btn.disabled = true; err.innerHTML = '';
@@ -2942,7 +2970,7 @@ function runDetail(d, r) {
 // Create
 const DEP_PORT_HINT = 'Between 1024 and 65535 and not used by another app. Your app is told to listen here through the PORT variable.';
 function newDeploy(prefill) {
-  const x = {source: 'git', runtime: 'auto', branch: 'main', autoDeploy: false, replicated: false, name: '', port: '', repo: '', build: '', start: '', env: '', balanced: null, pipeline: [], funnel: null, ...prefill};
+  const x = {source: 'git', runtime: 'auto', branch: 'main', autoDeploy: false, replicated: false, name: '', port: '', repo: '', build: '', start: '', env: '', balanced: null, pipeline: [], funnel: null, publicName: '', folder: '', ...prefill};
   formDialog({title: 'New deployment', wide: true, confirm: 'Create', body: `
     <div class="seg" role="group" aria-label="Source" id="depSource"><button type="button" data-act="depSource" data-s="git" aria-pressed="${x.source === 'git'}">From Git</button><button type="button" data-act="depSource" data-s="upload" aria-pressed="${x.source === 'upload'}">Upload an archive</button></div>
     <input type="hidden" name="source" value="${x.source}">
@@ -2954,7 +2982,9 @@ function newDeploy(prefill) {
     <div class="fgrid"><label class="field">Runtime<select name="runtime">${RUNTIMES.map(([v, n]) => `<option value="${v}" ${v === x.runtime ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <label class="field">Build command<input name="build" class="mono" placeholder="npm run build" value="${esc(x.build)}" spellcheck="false"></label>
       <label class="field">Start command<input name="start" class="mono" placeholder="npm start" value="${esc(x.start)}" spellcheck="false"></label>
-      ${funnelField(x.funnel)}</div>
+      ${funnelField(x.funnel)}
+      ${publicField(x.publicName)}
+      ${folderField(x.folder)}</div>
     <label class="field">Environment variables<textarea name="env" rows="3" placeholder="KEY=value, one per line" class="mono" spellcheck="false">${esc(x.env)}</textarea></label>
     <label class="check" data-src="git"><input type="checkbox" name="autoDeploy" ${x.autoDeploy ? 'checked' : ''}><span>Redeploy when the branch changes <span class="hint">(checked every 5 minutes)</span></span></label>
     <label class="check"><input type="checkbox" name="replicated" ${x.replicated ? 'checked' : ''}><span>Replicated<br><span class="hint">Roll it out to the other phones in your cluster after each deploy.</span></span></label>
@@ -2962,13 +2992,153 @@ function newDeploy(prefill) {
     submit: async form => {
       const f = form.elements, source = f.source.value;
       const body = {name: f.name.value.trim(), port: Number(f.port.value), source, runtime: f.runtime.value, build: f.build.value.trim(), start: f.start.value.trim(), env: envToMap(f.env.value),
-        replicated: f.replicated.checked, balanced: readBalance(form), pipeline: readSteps($('#depSteps', form)), funnel: readFunnel(form)};
+        replicated: f.replicated.checked, balanced: readBalance(form), pipeline: readSteps($('#depSteps', form)), funnel: readFunnel(form), publicName: readPublic(form), folder: readFolder(form)};
       if (source === 'git') { if (!f.repo.value.trim()) throw new Error('Enter the repository URL'); Object.assign(body, {repo: f.repo.value.trim(), branch: f.branch.value.trim() || 'main', autoDeploy: f.autoDeploy.checked}); }
       const r = await api('deploys', {method: 'POST', body});
       dep.secrets[r.id] = {token: r.token, webhookSecret: r.webhookSecret};
       $('#modal').addEventListener('close', () => depCreated(r), {once: true});
       refresh();
     }});
+}
+// ---- Move an app here: details → plan → move (a job) → what to change in the app ----
+/** The last details screen of the move wizard, kept in this page only, for Back and Try again. */
+const move = {s1: null};
+async function moveApp(prefill = {}) {
+  const x = {name: '', repo: '', branch: 'main', token: '', pooler: '', password: '', env: '', github: false, ...prefill};
+  const gh = await api('github').catch(() => ({connected: false}));
+  const manual = `<label class="field">GitHub repository<input name="repo" value="${esc(x.github ? '' : x.repo)}" placeholder="https://github.com/you/app" spellcheck="false" autocomplete="off"></label>
+    <div class="fgrid"><label class="field">Branch<input name="branch" value="${esc(x.branch)}" placeholder="main" spellcheck="false"></label>
+      <label class="field">Access token (private repositories only)<input name="token" type="password" value="${esc(x.token)}" placeholder="A read-only GitHub token" autocomplete="off" spellcheck="false"></label></div>`;
+  const repoBlock = gh.connected
+    ? `<div class="row" style="gap:8px">${icon('git')}<span class="grow">GitHub: connected${gh.login ? ` as <b>@${esc(gh.login)}</b>` : ''}</span><button type="button" class="btn ghost sm" data-act="ghDisconnect">Disconnect</button></div>
+       <div class="fgrid"><label class="field">Repository<select name="ghRepo"><option value="">Loading your repositories…</option></select></label>
+         <label class="field">Branch<select name="ghBranch"><option value="">Pick a repository first</option></select></label></div>
+       <details><summary class="hint">Use another repository address instead</summary><div class="stack" style="margin-top:8px">${manual}</div></details>`
+    : `<div class="row" style="gap:8px"><span class="grow hint">Connect GitHub to pick the repository and branch from a list, private ones included.</span><button type="button" class="btn sm" data-act="ghConnect">${icon('git')}Connect GitHub</button></div>${manual}`;
+  formDialog({title: 'Move an app here', wide: true, confirm: 'Look at it', body: `
+    ${notice('info', 'Homedroid reads the repository and your Supabase project, shows you the plan, then moves the app: database, data, users, edge functions, deployment and a public address. Supabase itself is only read, never changed.')}
+    <label class="field">App name<input name="name" value="${esc(x.name)}" placeholder="Tailor.ai" autocomplete="off"><span class="hint">Leave empty to use the repository's name.</span></label>
+    ${repoBlock}
+    <label class="field">Supabase connection string (optional)<textarea name="pooler" rows="2" class="mono" spellcheck="false" placeholder="postgresql://postgres.abcd:[YOUR-PASSWORD]@aws-0-….pooler.supabase.com:5432/postgres">${esc(x.pooler)}</textarea>
+      <span class="hint">In Supabase: Connect → Session pooler. Paste it as it is, with [YOUR-PASSWORD] in it. Leave empty to start with an empty database.</span></label>
+    <label class="field">Database password<input name="password" type="password" value="${esc(x.password)}" autocomplete="off" spellcheck="false">
+      <span class="hint">Type it as it is; Homedroid encodes characters like @ and puts it into the connection string.</span></label>
+    <label class="field">Environment variables (optional)<textarea name="env" rows="4" class="mono" spellcheck="false" placeholder="Paste the app's .env: KEY=value, one per line">${esc(x.env)}</textarea>
+      <span class="hint">For an app with its own server. Homedroid replaces DATABASE_URL with the phone's database.</span></label>`,
+    setup: form => {
+      if (!gh.connected) return;
+      const f = form.elements, info = {};
+      const loadBranches = async () => {
+        const r = info[f.ghRepo.value]; f.ghBranch.innerHTML = '<option value="">Loading…</option>';
+        if (!r) return;
+        try { const {branches} = await api(`github/branches?repo=${encodeURIComponent(r.fullName)}`); f.ghBranch.innerHTML = branches.map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join(''); if (x.github && branches.includes(x.branch)) f.ghBranch.value = x.branch; }
+        catch (e) { f.ghBranch.innerHTML = `<option value="${esc(r.defaultBranch)}">${esc(r.defaultBranch)}</option>`; }
+      };
+      api('github/repos').then(({repos}) => {
+        repos.forEach(r => info[r.fullName] = r);
+        f.ghRepo.innerHTML = '<option value="">Pick a repository</option>' + repos.map(r => `<option value="${esc(r.fullName)}">${esc(r.fullName)}${r.private ? ' (private)' : ''}</option>`).join('');
+        const want = repos.find(r => r.url === x.repo || r.fullName === x.repo); if (want) { f.ghRepo.value = want.fullName; loadBranches(); }
+      }).catch(e => { f.ghRepo.innerHTML = `<option value="">${esc(e.message)}</option>`; });
+      f.ghRepo.addEventListener('change', loadBranches);
+    },
+    submit: async form => {
+      const f = form.elements, picked = gh.connected && f.ghRepo?.value && !f.repo.value.trim();
+      if (!picked && !f.repo.value.trim()) throw new Error(gh.connected ? 'Pick a repository, or enter its address' : 'Enter the repository\'s address');
+      const s1 = {name: f.name.value.trim(), pooler: f.pooler.value.trim(), password: f.password.value, env: f.env.value,
+        ...(picked ? {repo: `https://github.com/${f.ghRepo.value}`, branch: f.ghBranch.value || 'main', github: true, token: ''}
+          : {repo: f.repo.value.trim(), branch: f.branch.value.trim() || 'main', token: f.token.value.trim(), github: false})};
+      move.s1 = s1;
+      const ins = await api('migrate/inspect', {method: 'POST', body: s1});
+      $('#modal').addEventListener('close', () => movePlan(s1, ins), {once: true});
+    }});
+}
+/** Connects GitHub with the device flow of the user's own GitHub App, then runs [then]. */
+async function githubConnect(then) {
+  const gh = await api('github');
+  if (!gh.clientId) {
+    return formDialog({title: 'Connect GitHub', confirm: 'Next', body: `
+      ${notice('info', 'Homedroid signs in with a GitHub App of your own, which can only <b>read</b> your repositories. Create it once in GitHub: Settings → Developer settings → GitHub Apps → New GitHub App.')}
+      <ol class="hint" style="margin:8px 0 12px 18px"><li>Any name and homepage; untick Webhook → Active.</li><li>Tick <b>Enable Device Flow</b>; untick <b>Expire user authorization tokens</b>.</li>
+        <li>Repository permissions → <b>Contents: Read-only</b>.</li><li>Create it, then <b>Install App</b> on your account (all repositories, or the ones to move).</li><li>Copy its <b>Client ID</b> here.</li></ol>
+      <label class="field">Client ID<input name="clientId" required placeholder="Iv23li…" spellcheck="false" autocomplete="off"></label>`,
+      submit: async form => {
+        await api('github/client', {method: 'POST', body: {clientId: form.elements.clientId.value.trim()}});
+        $('#modal').addEventListener('close', () => githubConnect(then), {once: true});
+      }});
+  }
+  const c = await api('github/connect', {method: 'POST'});
+  formDialog({title: 'Approve Homedroid on GitHub', confirm: 'Close', body: `
+    <p>Open <a href="${esc(c.verificationUri)}" target="_blank" rel="noopener">${esc(c.verificationUri)}</a>, sign in, and enter this code:</p>
+    ${copyLine(c.userCode, 'Code')}
+    <div class="row" id="ghWait" style="gap:8px;margin-top:10px"><span class="spinner"></span><span>Waiting for you to approve it…</span></div>`,
+    setup: form => {
+      const dlg = $('#modal');
+      const tick = async () => {
+        if (!dlg.open || !form.contains($('#ghWait', form))) return;
+        const s = await api('github').catch(() => null);
+        if (s?.connected) { dlg.close('ok'); toast(`GitHub connected${s.login ? ' as @' + s.login : ''}`); then?.(); return; }
+        if (s?.pending?.error) { $('#ghWait', form).innerHTML = notice('bad', esc(s.pending.error)); return; }
+        setTimeout(tick, 2000);
+      };
+      setTimeout(tick, 2000);
+    },
+    submit: () => {}});
+}
+function movePlan(s1, ins) {
+  const p = ins.plan, src = ins.source;
+  const vars = missingVars(p.envNeeded, s1.env);
+  const srcBox = !src ? notice('', 'No Supabase connection string: it starts with an empty database.')
+    : src.error ? notice('bad', `Couldn't read Supabase at ${esc(src.host)}: ${esc(src.error)}. To fix it, cancel and start again with the right connection string or password. <b>Move it</b> now moves the app without the data, starting with an empty database.`)
+    : `<div class="card pad"><b>From Supabase</b> <span class="hint">${esc(src.host)}</span><div class="chips" style="margin-top:6px">${src.users != null ? `<span class="chip">${src.users} users</span>` : ''}${src.tables.map(x => `<span class="chip mono">${esc(x.name)} · ${x.rows}</span>`).join('') || '<span class="hint">No tables in public</span>'}</div></div>`;
+  const inputs = (names, group) => names.map(k => `<label class="field"><span class="mono">${esc(k)}</span><input data-${group}="${esc(k)}" type="password" autocomplete="off" spellcheck="false"></label>`).join('');
+  formDialog({title: `Move ${ins.name}`, wide: true, confirm: 'Move it', extraFoot: '<button type="button" class="btn ghost" data-act="moveBack">← Back</button>', body: `
+    <label class="field">What kind of app is it?<select name="kind">
+      <option value="server" ${p.kind === 'server' ? 'selected' : ''}>Its own server on a Postgres database: a database, a copy of the data and a deployment</option>
+      <option value="supabase" ${p.kind === 'supabase' ? 'selected' : ''}>A Supabase app: a Supabase (lite) project with its users, data, rules and edge functions</option></select></label>
+    ${!ins.postgresInstalled ? notice('bad', 'Install the PostgreSQL module first (Modules).') : ''}
+    <div class="fgrid"><label class="field">Name on the phone<input name="project" value="${esc(ins.project)}" spellcheck="false" autocomplete="off"><span class="hint">The database and project name: lowercase letters, digits and _.</span></label>
+      <label class="field">Public name<input name="publicName" value="${esc(ins.supabasePublicName && p.kind === 'supabase' ? ins.supabasePublicName : ins.publicName)}" spellcheck="false" autocomplete="off"><span class="hint">Its own address: https://&lt;name&gt;.&lt;tailnet&gt;.ts.net. Empty for none.</span></label></div>
+    ${srcBox}
+    <div data-kind="server" class="stack">
+      <div class="fgrid">${folderField(p.folder)}
+        <label class="field">Runtime<select name="runtime">${RUNTIMES.map(([v, n]) => `<option value="${v}" ${v === (p.runtime || 'auto') ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <label class="field">Build command<input name="build" class="mono" value="${esc(p.build)}" spellcheck="false"></label>
+        <label class="field">Start command<input name="start" class="mono" value="${esc(p.start)}" spellcheck="false"></label></div>
+      ${p.autoEnv.length ? `<div class="hint">Homedroid sets ${p.autoEnv.map(k => `<span class="mono">${esc(k)}</span>`).join(', ')} itself.</div>` : ''}
+      ${vars.length ? `<div><b>Variables the app reads that your .env doesn't have</b><div class="hint" style="margin:4px 0 8px">Fill in the ones it needs; leave the rest empty.</div><div class="fgrid">${inputs(vars, 'var')}</div></div>` : ''}
+    </div>
+    <div data-kind="supabase" class="stack">
+      ${!ins.supabaseInstalled ? notice('bad', 'Install the Supabase (lite) module first (Modules).') : ''}
+      ${ins.supabasePublicName ? notice('info', `Supabase (lite) already has the public address <b>${esc(ins.supabasePublicName)}</b>; every project is served there.`) : ''}
+      <label class="field">The app's web address (optional)<input name="siteUrl" placeholder="https://you.github.io/app/" spellcheck="false" autocomplete="off"><span class="hint">For sign-in links; email and password sign-in works without it.</span></label>
+      ${p.functions.length ? `<div><b>Edge functions</b> <span class="chips">${p.functions.map(n => `<span class="chip mono">${esc(n)}</span>`).join('')}</span></div>` : ''}
+      ${p.secretsNeeded.length ? `<div><b>Secrets the functions read</b><div class="hint" style="margin:4px 0 8px">Copy them from Supabase (Edge Functions → Secrets). Optional ones can stay empty.</div><div class="fgrid">${inputs(p.secretsNeeded, 'secret')}</div></div>` : ''}
+    </div>
+    ${p.notes.length ? notice('info', p.notes.map(esc).join('<br>')) : ''}`,
+    setup: form => {
+      const show = () => $$('[data-kind]', form).forEach(el => el.classList.toggle('hidden', el.dataset.kind !== form.elements.kind.value));
+      form.elements.kind.addEventListener('change', show); show();
+    },
+    submit: async form => {
+      const f = form.elements, pick = attr => Object.fromEntries($$(`[data-${attr}]`, form).map(i => [i.dataset[attr], i.value]));
+      // Supabase couldn't be read: moving goes ahead without the data, as the notice says.
+      const body = migrateBody(src?.error ? {...s1, pooler: '', password: ''} : s1, {kind: f.kind.value, project: f.project.value, publicName: f.publicName.value, folder: f.folder.value, runtime: f.runtime.value,
+        build: f.build.value, start: f.start.value, vars: pick('var'), autoEnv: p.autoEnv, siteUrl: f.siteUrl.value, functions: p.functions, secrets: pick('secret')});
+      await api('migrate/run', {method: 'POST', body});
+      dep.migrating = true;
+      toast('Moving it now: follow the progress at the top of Deployments');
+      if (location.hash !== '#deploys') location.hash = '#deploys'; refresh();
+    }});
+}
+async function moveDone() {
+  const r = await api('migrate/result');
+  if (!r.ok) return formDialog({title: 'The move stopped', confirm: 'Try again', body: notice('bad', esc(r.error || 'See the job log for what went wrong.')) + `<div class="hint" style="margin-top:8px">Nothing in Supabase was changed, and what this attempt created on the phone has been removed. Fix the problem and try again: your details are still filled in.</div>`, submit: () => { $('#modal').addEventListener('close', () => moveApp(move.s1 || {}), {once: true}); }});
+  formDialog({title: 'Moved. One last step in your app', wide: true, confirm: 'Done', body: `
+    ${notice('info', r.kind === 'server' ? `The deployment <b>${esc(r.deploy)}</b> is building now; it starts when the build finishes.` : `The Supabase (lite) project <b>${esc(r.project)}</b> is ready.`)}
+    <div class="hint" style="margin:8px 0">Change these in your app (its GitHub secrets, Expo config or hosting settings), then redeploy it:</div>
+    ${(r.change || []).map(c => `<div style="margin-bottom:10px"><b>${esc(c.what)}</b>${copyLine(c.value, c.what)}</div>`).join('')}
+    <div class="hint">Keep the old project in Supabase until you've checked the app works from the phone.</div>`,
+    submit: () => {}});
 }
 function depCreated(r) {
   const up = r.source === 'upload';
@@ -3918,8 +4088,13 @@ const ACT = {
   },
   toggleMod,
   clearMod: b => clearMod(findMod(b.dataset.id)),
+  publicApp: b => publicAppDialog(findMod(b.dataset.id)),
   removeMod: b => removeMod(findMod(b.dataset.id)),
   newDeploy: () => newDeploy(),
+  moveApp: () => moveApp(),
+  moveBack: () => { $('#modal').close(); moveApp(move.s1 || {}); },
+  ghConnect: () => { $('#modal').close(); githubConnect(() => moveApp()); },
+  async ghDisconnect() { await api('github/disconnect', {method: 'POST'}); toast('GitHub disconnected from this phone'); $('#modal').close(); moveApp(); },
   redeploy: b => run(api(`deploys/${b.dataset.id}/redeploy`, {method: 'POST'}), 'Redeploying ' + b.dataset.name),
   wolEdit: b => wolForm(wolDevices.find(d => d.id === b.dataset.id)),
   wolWake: b => run(api('wol/wake', {method: 'POST', body: {id: b.dataset.id}}), `Magic packet sent to ${b.dataset.name}`),
@@ -4998,6 +5173,32 @@ function envToMap(text) {
 }
 const stepsClean = rows => (rows || []).map(r => ({name: String(r.name || '').trim(), run: String(r.run || '').trim()})).filter(r => r.run).map((r, i) => ({name: r.name || 'Step ' + (i + 1), run: r.run}));
 /** A Tailscale Funnel port for a deployment, or null for off: only the ports Funnel offers deployments. */
+/** The variable names in a pasted .env (KEY=value lines; comments and `export ` skipped). */
+function dotenvKeys(text) { return String(text || '').split(/\r?\n/).map(l => l.trim().replace(/^export\s+/, '')).filter(l => l && !l.startsWith('#') && l.includes('=')).map(l => l.slice(0, l.indexOf('=')).trim()).filter(k => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)); }
+/** Variables the code reads that the pasted .env doesn't have, so the plan asks for them. */
+function missingVars(needed, envText) { const have = new Set(dotenvKeys(envText)); return (needed || []).filter(k => !have.has(k)); }
+/** Only the filled-in values of a name → value map. */
+function filledIn(m) { return Object.fromEntries(Object.entries(m || {}).map(([k, v]) => [k, String(v ?? '').trim()]).filter(([, v]) => v)); }
+/** The move request from the details screen ([s1]) and the plan screen ([p]). */
+function migrateBody(s1, p) {
+  const kind = p.kind === 'supabase' ? 'supabase' : 'server';
+  const body = {name: s1.name, repo: s1.repo, branch: s1.branch || 'main', token: s1.github ? '' : s1.token || '', github: !!s1.github, pooler: s1.pooler || '', password: s1.password || '',
+    kind, project: String(p.project || '').trim(), publicName: publicNameValue(p.publicName)};
+  if (kind === 'server') Object.assign(body, {env: s1.env || '', folder: folderValue(p.folder), runtime: p.runtime || 'auto', build: String(p.build || '').trim(),
+    start: String(p.start || '').trim(), vars: filledIn(p.vars), autoEnv: p.autoEnv || []});
+  else Object.assign(body, {siteUrl: String(p.siteUrl || '').trim(), functions: p.functions || [], secrets: filledIn(p.secrets)});
+  return body;
+}
+/** A deployment's folder as the phone stores it: slashes either way, no empty, "." or trailing parts. */
+function folderValue(v) { return String(v ?? '').trim().replace(/\\/g, '/').split('/').map(s => s.trim()).filter(s => s && s !== '.').join('/'); }
+/** A public address name as the phone stores it: trimmed and lowercased; "" means none. */
+function publicNameValue(v) { return String(v ?? '').trim().toLowerCase(); }
+/** The chip for an app or deployment with its own public address: its URL once live, or what's wrong. */
+function publicChip(x) {
+  if (!x.publicName) return '';
+  if (x.publicUrl) return `<a class="chip" href="${esc(x.publicUrl)}" target="_blank" rel="noopener" title="Public address (Tailscale Funnel)">${icon('external')}<span class="ellipsis">${esc(x.publicUrl.replace(/^https:\/\//, ''))}</span></a>`;
+  return `<span class="chip" title="${esc(x.publicError || 'Setting up its Tailscale identity')}">${icon(x.publicError ? 'alert' : 'external')}${esc(x.publicName)}: ${x.publicError ? 'needs attention' : 'setting up…'}</span>`;
+}
 function funnelValue(v) { const n = Number(v); return [10000, 8443].includes(n) ? n : null; }
 function balanceBody(b) { return b && b.on ? {port: Number(b.port) || 0, policy: b.policy || 'round_robin', healthUri: b.healthUri || '/', interval: Number(b.interval) || 10} : null; }
 /** The origin hooks are called on: this dashboard, or the managed phone's address on the same port. */

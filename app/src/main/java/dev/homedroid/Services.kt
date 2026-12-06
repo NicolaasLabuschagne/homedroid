@@ -76,7 +76,11 @@ object Services {
                 mapOf("TUNNEL_TOKEN" to c.tunnelToken),
             )
         )
-        if (c.tailscaleEnabled) add(Tailscale(p, c).spec())
+        if (c.tailscaleEnabled) {
+            add(Tailscale(p, c).spec())
+            // A Tailscale identity per public address (see PublicSites).
+            addAll(PublicSites(ctx, p, c).specs())
+        }
         // llama.cpp is built for Android itself (LlamaRuntime), so it needs no Alpine.
         Ai.spec(ctx)?.let(::add)
         val alpine = Alpine(ctx, p)

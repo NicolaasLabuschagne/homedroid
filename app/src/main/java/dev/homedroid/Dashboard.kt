@@ -231,6 +231,8 @@ class Dashboard(private val ctx: Context) {
             r.method == "GET" && seg == listOf("services") -> Response.json(servicesJson())
             r.method == "GET" && seg == listOf("deploys") -> Response.json(deploysJson())
             r.method == "POST" && seg == listOf("deploys") -> createDeploy(r)
+            seg.firstOrNull() == "migrate" -> migrateRoute(r, seg.drop(1))
+            seg.firstOrNull() == "github" -> githubRoute(r, seg.drop(1))
             r.method == "POST" && seg.size == 3 && seg[0] == "deploys" -> deployAction(seg[1], seg[2])
             r.method == "DELETE" && seg.size == 2 && seg[0] == "deploys" -> deleteDeploy(seg[1])
             seg.firstOrNull() == "db" -> databases.handle(r, seg.drop(1).filter { it.isNotEmpty() })
@@ -313,7 +315,13 @@ class Dashboard(private val ctx: Context) {
         }
     )
 
-    private fun deploysJson() = jsonArray(deploys.all().map { it.toJson(daemon(it.service), deploys.state(it, alpine)) })
+    private fun deploysJson() = jsonArray(deploys.all().map { d -> publicJson(d.toJson(daemon(d.service), deploys.state(d, alpine)), d.publicName) })
+
+    /** Adds a public address's URL and error (see [PublicSites]) to [o]. */
+    private fun publicJson(o: JSONObject, name: String): JSONObject {
+        val st = name.takeIf { it.isNotEmpty() }?.let { PublicSites.status(it) }
+        return o.put("publicUrl", st?.url ?: JSONObject.NULL).put("publicError", st?.error ?: JSONObject.NULL)
+    }
 
     private fun daemon(name: String) = ServerService.supervisor?.daemons?.firstOrNull { it.spec.name == name }
 
@@ -361,6 +369,8 @@ class Dashboard(private val ctx: Context) {
                 .put("storageLabel", a.storageLabel ?: JSONObject.NULL)
                 .put("storageDir", cfg.storageDir(a) ?: JSONObject.NULL)
                 .put("sharedWith", jsonArray(apps.sharing(a).map { it.name }))
+                .put("publicName", cfg.publicName(a.id))
+                .also { publicJson(it, cfg.publicName(a.id)) }
             if (installed) {
                 AppUpdates.statusFor(ctx, apps, alpine, a)?.let { o.put("update", it.toJson()) }
             }
@@ -477,6 +487,7 @@ class Dashboard(private val ctx: Context) {
             return Response.ok()
         }
         val app = apps.catalog.firstOrNull { it.id == id } ?: return Response.error(404, "no module $id")
+        if (action == "public") return setPublicName(app, r.json())
         if (Jobs.running && action in setOf("install", "update", "remove", "clear")) return Response.error(409, "another install is running")
         when (action) {
             "install" -> ServerService.install(ctx, app)
@@ -503,6 +514,22 @@ class Dashboard(private val ctx: Context) {
             else -> return Response.error(400, "unknown action $action")
         }
         return Response.ok()
+    }
+
+    /** Gives [app] its own public address (body {name}, "" or null for none); see [PublicSites]. */
+    private fun setPublicName(app: AppDef, body: JSONObject): Response {
+        val name = TailscaleCore.publicName(if (body.isNull("name")) "" else body.optString("name"))
+        TailscaleCore.publicNameError(name, "app:${app.id}", cfg.tailscaleHostname, deploys.publicNamesInUse())
+            ?.let { return Response.error(400, it) }
+        val old = cfg.publicName(app.id)
+        if (name == old) return Response.json(JSONObject().put("publicName", name))
+        cfg.setPublicName(app.id, name)
+        // The old identity leaves the tailnet first; then only the identities change, the apps keep running.
+        background {
+            if (old.isNotEmpty()) PublicSites(ctx, paths, cfg).signOut(old)
+            ServerService.syncServices(ctx)
+        }
+        return Response.json(JSONObject().put("publicName", name))
     }
 
     // --- moving apps between phones ----------------------------------------------------------
@@ -582,6 +609,7 @@ class Dashboard(private val ctx: Context) {
         .put("enabled", cfg.tailscaleEnabled)
         .put("hostname", cfg.tailscaleHostname)
         .put("hasAuthKey", cfg.tailscaleAuthKey.isNotEmpty())
+        .put("hasPublicKey", cfg.tailscalePublicKey.isNotEmpty())
         .put("exitNode", cfg.tailscaleExitNode)
         .put("routes", cfg.tailscaleRoutes)
         .put("tags", cfg.tailscaleTags)
@@ -600,7 +628,8 @@ class Dashboard(private val ctx: Context) {
                 saveTailscale(r.json())?.let { return it }
                 // The proxy is a tailscaled flag, so it needs a new process (which then applies
                 // everything); the rest is applied to the running one with `tailscale up`.
-                if (proxy != cfg.tailscaleProxy) ServerService.restart(ctx) else background { tailscale.apply() }
+                if (proxy != cfg.tailscaleProxy) ServerService.restart(ctx)
+                else background { tailscale.apply(); PublicSites(ctx, paths, cfg).applyAll() }
             }
             listOf("login") -> background { tailscale.apply() }
             listOf("logout") -> tailscale.logout()?.let { return Response.error(500, it) }
@@ -633,6 +662,8 @@ class Dashboard(private val ctx: Context) {
         // An empty key keeps the saved one; "clearAuthKey" forgets it.
         body.optString("authKey").trim().takeIf { it.isNotEmpty() }?.let { cfg.tailscaleAuthKey = it }
         if (body.optBoolean("clearAuthKey")) cfg.tailscaleAuthKey = ""
+        body.optString("publicKey").trim().takeIf { it.isNotEmpty() }?.let { cfg.tailscalePublicKey = it }
+        if (body.optBoolean("clearPublicKey")) cfg.tailscalePublicKey = ""
         return null
     }
 
@@ -770,9 +801,61 @@ class Dashboard(private val ctx: Context) {
         return Response.ok()
     }
 
+    // --- "Move an app here" ------------------------------------------------------------------
+
+    /** POST migrate/inspect (clone and plan), POST migrate/run (the move, as a job), GET migrate/result. */
+    private fun migrateRoute(r: Request, seg: List<String>): Response {
+        val migrate = Migrate(ctx, paths)
+        return when {
+            r.method == "POST" && seg == listOf("inspect") -> try {
+                Response.json(migrate.inspect(r.json()))
+            } catch (e: IllegalArgumentException) {
+                Response.error(400, e.message ?: "Check the details")
+            } catch (e: IllegalStateException) {
+                Response.error(409, e.message ?: "Can't inspect it right now")
+            }
+            r.method == "POST" && seg == listOf("run") -> {
+                if (Jobs.running) return Response.error(409, "Another job is running; wait for it to finish")
+                val body = r.json()
+                try { migrate.validate(body) } catch (e: IllegalArgumentException) { return Response.error(400, e.message ?: "Check the details") }
+                Migrate.result = null
+                ServerService.submitJob { Migrate(ctx, paths).run(body) } ?: return Response.error(503, "The server isn't running")
+                Response.ok()
+            }
+            r.method == "GET" && seg == listOf("result") -> Response.json(Migrate.result ?: JSONObject())
+            else -> Response.error(404, "No such endpoint")
+        }
+    }
+
+    /**
+     * GET github (status), POST github/client {clientId}, POST github/connect (device flow),
+     * POST github/disconnect, GET github/repos, GET github/branches?repo=owner/name.
+     */
+    private fun githubRoute(r: Request, seg: List<String>): Response {
+        val gh = Github(ctx)
+        return try {
+            when {
+                r.method == "GET" && seg.isEmpty() -> Response.json(gh.status())
+                r.method == "POST" && seg == listOf("client") -> { gh.setClientId(r.json().optString("clientId")); Response.json(gh.status()) }
+                r.method == "POST" && seg == listOf("connect") -> Response.json(gh.connect())
+                r.method == "POST" && seg == listOf("disconnect") -> { gh.disconnect(); Response.json(gh.status()) }
+                r.method == "GET" && seg == listOf("repos") -> Response.json(JSONObject().put("repos", gh.repos()))
+                r.method == "GET" && seg == listOf("branches") -> Response.json(JSONObject().put("branches", gh.branches(r.query["repo"].orEmpty())))
+                else -> Response.error(404, "No such endpoint")
+            }
+        } catch (e: IllegalArgumentException) {
+            Response.error(400, e.message ?: "Check the details")
+        } catch (e: IllegalStateException) {
+            Response.error(409, e.message ?: "GitHub isn't connected")
+        } catch (e: java.io.IOException) {
+            Response.error(502, "Couldn't reach GitHub: ${e.message}")
+        }
+    }
+
     private fun deleteDeploy(id: String): Response {
-        deploys.get(id) ?: return Response.error(404, "no deployment $id")
-        ServerService.undeploy(ctx, id)
+        val d = deploys.get(id) ?: return Response.error(404, "no deployment $id")
+        if (d.publicName.isEmpty()) ServerService.undeploy(ctx, id)
+        else background { PublicSites(ctx, paths, cfg).signOut(d.publicName); ServerService.undeploy(ctx, id) }
         return Response.ok()
     }
 

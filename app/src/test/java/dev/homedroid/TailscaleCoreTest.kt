@@ -56,6 +56,58 @@ class TailscaleCoreTest {
         assertTrue(TailscaleCore.funnelError(10000, setOf(10000), emptySet())!!.contains("another deployment"))
     }
 
+    @Test fun publicNamesAreHostLabels() {
+        assertEquals("tailor", TailscaleCore.publicName("  Tailor "))
+        assertEquals("", TailscaleCore.publicName(null))
+        val none = emptyMap<String, String>()
+        assertNull(TailscaleCore.publicNameError("", "deploy:x", "homedroid", none))
+        assertNull(TailscaleCore.publicNameError("tailor", "deploy:tailor", "homedroid", none))
+        assertNull(TailscaleCore.publicNameError("linen-tag2", "deploy:x", "homedroid", none))
+        for (bad in listOf("-tailor", "tailor-", "tail_or", "tail.or", "x".repeat(64))) {
+            assertNotNull(bad, TailscaleCore.publicNameError(bad, "deploy:x", "homedroid", none))
+        }
+        assertTrue(TailscaleCore.publicNameError("homedroid", "deploy:x", "HomeDroid", none)!!.contains("phone's own"))
+    }
+
+    @Test fun aPublicNameBelongsToOneOwner() {
+        val taken = mapOf("tailor" to "deploy:tailor", "supabase" to "app:supabase")
+        assertNull(TailscaleCore.publicNameError("tailor", "deploy:tailor", "homedroid", taken))
+        assertTrue(TailscaleCore.publicNameError("tailor", "deploy:other", "homedroid", taken)!!.contains("already has"))
+        assertTrue(TailscaleCore.publicNameError("supabase", "deploy:other", "homedroid", taken)!!.contains("already has"))
+    }
+
+    @Test fun publicSitesKeepTheFirstOwnerOfEachValidName() {
+        val sites = TailscaleCore.publicSites(listOf(
+            TailscaleCore.PublicSite("supabase", 54321, "app:supabase"),
+            TailscaleCore.PublicSite("tailor", 3000, "deploy:tailor"),
+            TailscaleCore.PublicSite("tailor", 3001, "deploy:copy"),
+            TailscaleCore.PublicSite("homedroid", 4000, "deploy:clash"),
+            TailscaleCore.PublicSite("Bad_Name", 4001, "deploy:bad"),
+            TailscaleCore.PublicSite("", 4002, "deploy:off"),
+            TailscaleCore.PublicSite("noport", 0, "deploy:noport"),
+        ), "homedroid")
+        assertEquals(listOf("supabase" to 54321, "tailor" to 3000), sites.map { it.name to it.port })
+    }
+
+    @Test fun publicIdentitiesSignInFromAKeyFileAndFunnelTheirApp() {
+        val up = TailscaleCore.publicUpArgs("tailor", "/data/tailscale-public/tailor/authkey")
+        assertEquals("up", up.first())
+        assertTrue("--hostname=tailor" in up)
+        assertTrue("--auth-key=file:/data/tailscale-public/tailor/authkey" in up)
+        // The key itself never appears on the command line, where `ps` could show it.
+        assertTrue(up.none { it.startsWith("--auth-key=tskey") })
+        assertEquals(listOf(listOf("serve", "reset"), listOf("funnel", "--bg", "--yes", "3000")), TailscaleCore.publicServeCommands(3000))
+    }
+
+    @Test fun aPublicIdentitySignsInOnlyWhenItNeverHas() {
+        assertEquals("ok", TailscaleCore.publicAction("Running"))
+        assertEquals("login", TailscaleCore.publicAction("NeedsLogin"))
+        assertEquals("resume", TailscaleCore.publicAction("Stopped"))
+        assertEquals("approve", TailscaleCore.publicAction("NeedsMachineAuth"))
+        // Reconnecting after a restart: signing in again here made a new device (name-1, name-2…).
+        for (s in listOf("", "NoState", "Starting", "SomethingNew")) assertEquals(s, "wait", TailscaleCore.publicAction(s))
+    }
+
     @Test fun drainReadsEveryLine() {
         val lines = mutableListOf<String>()
         TailscaleCore.drain("one\ntwo\n".byteInputStream()) { lines += it }

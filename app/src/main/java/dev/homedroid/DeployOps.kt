@@ -103,7 +103,7 @@ class DeployOps(private val ctx: Context, private val paths: Paths) {
             val log = StringBuilder()
             val t0 = System.currentTimeMillis()
             val rc = try {
-                alpine.run("cd \"/srv/${d.id}\"\nexec /bin/sh -c \"\$HOMEDROID_STEP\"", { line ->
+                alpine.run("cd \"${d.workdir}\"\nexec /bin/sh -c \"\$HOMEDROID_STEP\"", { line ->
                     Jobs.line(line)
                     log.append(line).append('\n')
                     if (log.length > PipelineRuns.MAX_STEP_LOG * 2) log.delete(0, log.length - PipelineRuns.MAX_STEP_LOG)
@@ -290,6 +290,12 @@ class DeployApi(private val ctx: Context, private val paths: Paths) {
                 if (next.funnel != d.funnel) {
                     val cfg = Config(ctx)
                     if (cfg.tailscaleEnabled) background { Tailscale.forPhone(ctx, paths, cfg).apply() }
+                }
+                // A new public name needs its own Tailscale identity: the old one leaves the tailnet,
+                // then one starts for the new name, without restarting the other services (see PublicSites).
+                if (next.publicName != d.publicName) background {
+                    if (d.publicName.isNotEmpty()) PublicSites(ctx, paths, Config(ctx)).signOut(d.publicName)
+                    ServerService.syncServices(ctx)
                 }
                 Response.json(next.toJson(null))
             }

@@ -360,7 +360,9 @@ function deployExtras(x, p, s, method, b, raw, url, res, send, later, stepMs) {
     if (d.replica) fail(400, 'this is a copy of another phone\'s deployment: change it there');
     if ('env' in b) { const env = b.env || {}; if (Object.keys(env).some(k => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))) fail(400, 'environment variable names must be letters, digits and _'); if (Object.values(env).some(v => v === '***')) fail(400, 'masked values can\'t be saved'); d.env = env; }
     for (const k of ['branch', 'build', 'start', 'runtime', 'autoDeploy', 'replicated']) if (k in b) d[k] = b[k];
+    if ('folder' in b) { const folder = String(b.folder ?? '').trim().replace(/\\/g, '/').split('/').map(s => s.trim()).filter(s => s && s !== '.').join('/'); if (folder.split('/').includes('..')) fail(400, 'The folder must be inside the project (no ..)'); d.folder = folder; }
     if ('funnel' in b) { try { d.funnel = F.funnelPort(p, d.id, b.funnel); } catch (e) { fail(400, e.message); } }
+    if ('publicName' in b) { try { d.publicName = F.publicName(p, 'deploy:' + d.id, b.publicName); } catch (e) { fail(400, e.message); } }
     if (!['auto', 'node', 'python', 'go', 'php', 'bun', 'deno', 'static'].includes(d.runtime)) fail(400, `unknown runtime ${d.runtime}`);
     if ('balanced' in b) {
       if (b.balanced) {

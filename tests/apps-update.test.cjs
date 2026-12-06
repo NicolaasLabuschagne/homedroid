@@ -115,7 +115,11 @@ test('supabase lite pins its binaries, needs PostgreSQL and serves the supabase-
   assert.ok(sb, 'supabase is in the catalog');
   const auth = /^AUTH_VER=(\S+)$/m.exec(sb.install)?.[1];
   const rest = /^REST_VER=(\S+)$/m.exec(sb.install)?.[1];
-  assert.equal(sb.update.target, `${auth}/${rest}`, 'update.target matches AUTH_VER/REST_VER');
+  const rev = /^SCRIPTS_REV=(\S+)$/m.exec(sb.install)?.[1];
+  assert.equal(sb.update.target, `${auth}/${rest}/${rev}`, 'update.target matches AUTH_VER/REST_VER/SCRIPTS_REV');
+  // The binaries are downloaded again only when their versions change, not for a script revision.
+  assert.ok(sb.install.includes('if [ "$(cat /opt/supabase-lite/release/.version 2>/dev/null)" != "$AUTH_VER/$REST_VER" ]; then'));
+  assert.ok(sb.install.includes(`printf '%s' "$AUTH_VER/$REST_VER/$SCRIPTS_REV" > /usr/local/share/supabase-lite.version`));
   for (const arch of ['aarch64', 'x86_64']) {
     assert.match(sb.install, new RegExp(`^\\s+${arch}\\)\\s+AA=\\w+; AS=[0-9a-f]{64}\\n\\s+RA=[\\w-]+; RS=[0-9a-f]{64} ;;$`, 'm'), `hashes for ${arch}`);
   }
@@ -139,6 +143,12 @@ test('supabase lite pins its binaries, needs PostgreSQL and serves the supabase-
   assert.ok(sb.install.includes('sb_psql -1 -d "$DB" -f "$tmp/auth.sql"'));
   assert.ok(sb.install.includes(`trap 'rm -rf "$tmp"' EXIT INT TERM`));
   const deploys = fs.readFileSync('app/src/main/java/dev/homedroid/Deploys.kt', 'utf8');
-  for (const range of ['(54320..54321)', '(54400..54599)']) assert.ok(deploys.includes(range), `deployments can't take ${range}`);
+  for (const range of ['(54320..54321)', '(54400..54599)', '(54600..54999)']) assert.ok(deploys.includes(range), `deployments can't take ${range}`);
+  // Edge functions: Deno and git are installed, the runner is written, and the gateway streams them.
+  assert.match(sb.install, /^apk add --no-cache .*\bdeno\b.*\bgit\b/m);
+  assert.ok(sb.install.includes("cat > /opt/supabase-lite/fn-runner.ts <<'SH'"));
+  assert.ok(sb.install.includes('flush_interval -1'), 'function answers stream through the gateway');
+  assert.ok(sb.install.includes('uri strip_prefix /%s/functions/v1/%s'));
+  assert.ok(sb.install.includes('SB_FN_BASE=54600'));
   assert.ok(new RegExp(sb.notice.pattern).test('Supabase lite: projects joblogger · keys: supa info <project>'));
 });

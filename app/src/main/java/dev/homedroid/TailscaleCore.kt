@@ -51,6 +51,60 @@ object TailscaleCore {
     }
 
     /**
+     * A public address: an extra Tailscale identity called [name] (https://<name>.<tailnet>.ts.net)
+     * that publishes local [port] on the internet with Funnel. [owner] is "deploy:<id>" or "app:<id>".
+     */
+    data class PublicSite(val name: String, val port: Int, val owner: String)
+
+    private val NAME = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+
+    /** Lowercased, trimmed; empty means off. */
+    fun publicName(raw: String?): String = raw.orEmpty().trim().lowercase()
+
+    /**
+     * Why [name] can't be [owner]'s public address, or null if it can. [main] is the phone's own
+     * Tailscale name and [taken] maps names already in use to their owners.
+     */
+    fun publicNameError(name: String, owner: String, main: String, taken: Map<String, String>): String? = when {
+        name.isEmpty() -> null
+        !NAME.matches(name) -> "Use lowercase letters, digits and dashes for the public name (it becomes https://$name.<tailnet>.ts.net)"
+        name == main.lowercase() -> "$name is the phone's own Tailscale name; pick another"
+        taken[name]?.let { it != owner } == true -> "Another app or deployment already has the public name $name"
+        else -> null
+    }
+
+    /** The sites to run, one per name: the first owner of a name wins, and bad names or ports are left out. */
+    fun publicSites(candidates: List<PublicSite>, main: String): List<PublicSite> {
+        val seen = mutableSetOf<String>()
+        return candidates.filter { s -> s.port in 1..65535 && publicNameError(s.name, s.owner, main, emptyMap()) == null && s.name.isNotEmpty() && seen.add(s.name) }
+    }
+
+    /** Backend states a tailscaled passes through while it starts or reconnects with saved keys. */
+    val SETTLING = setOf("", "NoState", "Starting")
+
+    /**
+     * What to do with a public identity whose tailscaled reports [state] (after waiting out [SETTLING]):
+     * "ok" when it's on the tailnet; "login" only when it has never signed in, because signing in
+     * again with the auth key registers a new device (name-1, name-2…); "resume" when it was
+     * stopped; "wait" while it's still starting; "approve" when the admin must approve it.
+     */
+    fun publicAction(state: String): String = when (state) {
+        "Running" -> "ok"
+        "NeedsLogin" -> "login"
+        "Stopped" -> "resume"
+        "NeedsMachineAuth" -> "approve"
+        in SETTLING -> "wait"
+        else -> "wait"
+    }
+
+    /** Signs a public identity in as [name] with the reusable key in [keyFile] (never on the command line). */
+    fun publicUpArgs(name: String, keyFile: String) =
+        listOf("up", "--reset", "--timeout=45s", "--hostname=$name", "--auth-key=file:$keyFile")
+
+    /** Publishes [port] on the identity's Funnel port 443, after clearing anything published before. */
+    fun publicServeCommands(port: Int) = listOf(listOf("serve", "reset"), listOf("funnel", "--bg", "--yes", port.toString()))
+
+    /**
      * Reads [input] line by line into [onLine] until it ends or is closed. A stream closed from
      * another thread (a timed-out command being destroyed) ends the read instead of throwing.
      */

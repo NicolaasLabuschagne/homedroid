@@ -107,6 +107,7 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800} =
       return ok;
     }
     const a = need(p.apps.find(x => x.def.id === id), 'No such module');
+    if (action === 'public') { try { a.publicName = F.publicName(p, 'app:' + id, b.name); } catch (e) { fail(400, e.message); } return {publicName: a.publicName}; }
     if (action === 'enable' || action === 'disable') { a.enabled = action === 'enable'; return ok; }
     if (!['install', 'update', 'remove', 'clear'].includes(action)) fail(404, 'Unknown module action');
     if (['update', 'clear'].includes(action) && !a.installed) fail(409, `${a.def.name} isn't installed`);
@@ -440,14 +441,97 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800} =
       const handled = await X.route(extras, p, s, method, b, raw, url, res, send, {later, stepMs: jobStepMs});
       if (handled !== false) return;
     }
+    if (s[0] === 'github') {
+      const g = p.github ||= {clientId: '', connected: false, login: '', pending: null};
+      const status = () => ({clientId: g.clientId, connected: g.connected, login: g.login, pending: g.pending});
+      if (method === 'GET' && s.length === 1) {
+        // The user approves the code between two status checks.
+        if (g.pending && !g.pending.error) { g.connected = true; g.login = 'demo-user'; g.pending = null; }
+        return send(res, status());
+      }
+      if (method === 'POST' && s[1] === 'client') {
+        if (!/^[A-Za-z0-9._-]{8,80}$/.test(String(b.clientId || '').trim())) fail(400, 'Copy the Client ID from the GitHub App\'s page (it starts with Iv)');
+        g.clientId = b.clientId.trim(); return send(res, status());
+      }
+      if (method === 'POST' && s[1] === 'connect') {
+        if (!g.clientId) fail(400, 'Add the GitHub App\'s Client ID first');
+        g.pending = {userCode: 'WDJB-MJHT', verificationUri: 'https://github.com/login/device', error: null};
+        return send(res, {userCode: g.pending.userCode, verificationUri: g.pending.verificationUri, expiresIn: 899});
+      }
+      if (method === 'POST' && s[1] === 'disconnect') { g.connected = false; g.login = ''; g.pending = null; return send(res, status()); }
+      if (!g.connected) fail(409, 'GitHub isn\'t connected');
+      if (method === 'GET' && s[1] === 'repos') return send(res, {repos: [
+        {fullName: 'demo-user/tailor', private: false, defaultBranch: 'main', url: 'https://github.com/demo-user/tailor'},
+        {fullName: 'demo-user/bloom', private: true, defaultBranch: 'master', url: 'https://github.com/demo-user/bloom'},
+      ]});
+      if (method === 'GET' && s[1] === 'branches') {
+        const repo = url.searchParams.get('repo') || '';
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.includes('..')) fail(400, 'That isn\'t a repository name');
+        return send(res, {branches: repo.endsWith('bloom') ? ['master', 'dev'] : ['main', 'feature/multi-source-ingestion-and-briefings']});
+      }
+      return unknown(req, res);
+    }
+    if (s[0] === 'migrate') {
+      // Mirrors MigrateCore.withPassword / cloneUrl / plan: the repo name decides the kind here.
+      const check = () => {
+        if (b.github && !p.github?.connected) fail(400, 'GitHub isn\'t connected any more; connect it again');
+        if (!/^(https:\/\/|git@)\S+$/.test(String(b.repo || '').trim())) fail(400, 'Enter the repository\'s https:// address, e.g. https://github.com/you/app');
+        const pooler = String(b.pooler || '').trim();
+        if (pooler && !/^postgres(ql)?:\/\//i.test(pooler)) fail(400, 'Paste the connection string that starts with postgresql://');
+        if (/\[YOUR[-_ A-Z]*PASSWORD]/i.test(pooler) && !b.password) fail(400, 'Enter the database password: the connection string has a placeholder for it');
+        return pooler;
+      };
+      if (method === 'POST' && s[1] === 'inspect') {
+        const pooler = check(), name = String(b.name || '').trim() || String(b.repo).replace(/\/$/, '').split('/').pop().replace(/\.git$/, '');
+        const project = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^[_0-9]+|_+$/g, '').slice(0, 31);
+        const supa = /logger|bloom|supabase/i.test(b.repo);
+        const plan = supa
+          ? {kind: 'supabase', folder: '', runtime: '', build: '', start: '', envNeeded: [], autoEnv: [], functions: /bloom/i.test(b.repo) ? ['read-document', 'review-month'] : [], secretsNeeded: /bloom/i.test(b.repo) ? ['GROQ_API_KEY', 'GROQ_MODEL'] : [], notes: []}
+          : {kind: 'server', folder: /linen/i.test(b.repo) ? 'server' : '', runtime: 'node', build: 'npx prisma generate && npm run build', start: 'npx prisma db push --skip-generate && npm start',
+             envNeeded: ['GROQ_API_KEY', 'NEXTAUTH_SECRET'], autoEnv: ['DATABASE_URL', 'NEXTAUTH_URL'], functions: [], secretsNeeded: [], notes: ['Prisma has no migrations folder, so the start command syncs the schema with prisma db push.']};
+        const source = !pooler ? null : /wrong/.test(b.password) ? {host: 'aws-0-us-east-1.pooler.supabase.com:5432', error: 'password authentication failed for user "postgres"', users: null, tables: []}
+          : {host: 'aws-0-us-east-1.pooler.supabase.com:5432', error: null, users: 3, tables: [{name: 'items', rows: 42}, {name: 'sets', rows: 7}]};
+        const sb = p.apps.find(a => a.def.id === 'supabase');
+        return send(res, {name, project, publicName: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''), plan, source,
+          supabaseInstalled: !!sb?.installed, postgresInstalled: !!p.apps.find(a => a.def.id === 'postgres')?.installed, supabasePublicName: sb?.publicName || ''});
+      }
+      if (method === 'POST' && s[1] === 'run') {
+        check();
+        if (!['server', 'supabase'].includes(b.kind)) fail(400, 'Pick what kind of app it is');
+        if (!/^[a-z][a-z0-9_]{0,30}$/.test(b.project || '')) fail(400, 'The name must start with a letter and use lowercase letters, digits and _');
+        if (!p.apps.find(a => a.def.id === 'postgres')?.installed) fail(400, 'Install the PostgreSQL module first');
+        if (b.kind === 'supabase' && !p.apps.find(a => a.def.id === 'supabase')?.installed) fail(400, 'Install the Supabase (lite) module first');
+        const id = b.project.replace(/_/g, '-');
+        if (b.kind === 'server' && p.deploys.some(d => d.id === id)) fail(400, `There is already a deployment called ${id}`);
+        let pub; try { pub = F.publicName(p, b.kind === 'supabase' ? 'app:supabase' : 'deploy:' + id, b.publicName); } catch (e) { fail(400, e.message); }
+        p.migrateResult = null;
+        const lines = b.kind === 'server'
+          ? [`── Creating the database ${b.project}`, `Database ${b.project} is ready.`, ...(b.pooler ? ['── Copying the tables and data from Supabase', 'Rows per table:', '  items  42', '  sets  7'] : []), `── Creating the deployment ${id}`]
+          : [`── Creating the Supabase (lite) project ${b.project}`, ...(b.pooler ? ['── Copying users, tables, data and security rules from Supabase', 'Done. Users: 3'] : []), ...((b.functions || []).length ? ['── Deploying the edge functions', `Deployed to ${b.project}: ${b.functions.join(' ')}`] : [])];
+        return send(res, job(p, `Moving ${b.name || b.project}`, () => {
+          const url = pub ? `https://${pub}.tail1234.ts.net` : null;
+          if (b.kind === 'server') {
+            p.deploys.push({id, name: id, repo: String(b.repo).replace(/^https:\/\//, b.token ? `https://${b.token}@` : 'https://'), source: 'git', branch: b.branch || 'main', port: 3100 + p.deploys.length, runtime: b.runtime || 'auto',
+              build: b.build || '', start: b.start || '', env: {DATABASE_URL: 'x', ...(b.vars || {})}, folder: b.folder || '', publicName: pub, commit: null, detected: b.runtime, error: null, balanced: null, pipeline: []});
+            p.migrateResult = {ok: true, kind: 'server', deploy: id, url, change: url ? [{what: 'Your app\'s address (API URL, links, OAuth redirects)', value: url}] : []};
+          } else {
+            const sb = p.apps.find(a => a.def.id === 'supabase'); if (!sb.publicName && pub) sb.publicName = pub;
+            const base = sb.publicName ? `https://${sb.publicName}.tail1234.ts.net/${b.project}` : null;
+            p.migrateResult = {ok: true, kind: 'supabase', project: b.project, url: base, change: [{what: 'SUPABASE_URL', value: base || `https://<phone>.ts.net:8443/${b.project}`}, {what: 'SUPABASE_ANON_KEY (publishable key)', value: 'eyJhbGciOiJIUzI1NiJ9.mock.anon'}]};
+          }
+        }, lines));
+      }
+      if (method === 'GET' && s[1] === 'result') return send(res, p.migrateResult || {});
+      return unknown(req, res);
+    }
     if (s[0] === 'deploys') {
       if (method === 'POST' && s.length === 1) {
         const upload = b.source === 'upload';
         if (!b.name?.trim() || (!upload && !b.repo) || !(b.port >= 1024 && b.port <= 65535)) fail(400, upload ? 'Enter a name and port' : 'Enter a name, repository URL and port');
         if (p.deploys.some(x => x.port === b.port || x.balanced?.port === b.port)) fail(400, `port ${b.port} is already used`);
         if (p.job.running) fail(409, 'Another job is running');
-        let funnel; try { funnel = F.funnelPort(p, null, b.funnel); } catch (e) { fail(400, e.message); }
-        const d = {...b, funnel, id: b.name.toLowerCase().replace(/[^\w-]/g, '-'), repo: upload ? '' : b.repo, source: b.source || 'git', branch: b.branch || 'main', env: b.env || {}, commit: null, detected: b.runtime === 'auto' ? 'node' : b.runtime, error: null,
+        let funnel, pub; try { funnel = F.funnelPort(p, null, b.funnel); pub = F.publicName(p, 'deploy:' + b.name.toLowerCase().replace(/[^\w-]/g, '-'), b.publicName); } catch (e) { fail(400, e.message); }
+        const d = {...b, funnel, publicName: pub, id: b.name.toLowerCase().replace(/[^\w-]/g, '-'), repo: upload ? '' : b.repo, source: b.source || 'git', branch: b.branch || 'main', env: b.env || {}, commit: null, detected: b.runtime === 'auto' ? 'node' : b.runtime, error: null,
           token: 'hd_' + F.hex(40), webhookSecret: upload ? '' : 'whsec_' + F.hex(40), balanced: b.balanced || null, pipeline: b.pipeline || []};
         if (p.deploys.some(x => x.id === d.id)) fail(400, `a deployment called ${d.id} already exists`); p.deploys.push(d);
         const created = {...F.deployJson(p, d), token: d.token, webhookSecret: d.webhookSecret};
@@ -471,7 +555,7 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800} =
       }
     }
     if (s[0] === 'tailscale' && method === 'POST') {
-      if (s.length === 1) { const {authKey, clearAuthKey, ...safe} = b; Object.assign(p.tailscale, safe); if (authKey) p.tailscale.hasAuthKey = true; if (clearAuthKey) p.tailscale.hasAuthKey = false; }
+      if (s.length === 1) { const {authKey, clearAuthKey, publicKey, clearPublicKey, ...safe} = b; Object.assign(p.tailscale, safe); if (authKey) p.tailscale.hasAuthKey = true; if (clearAuthKey) p.tailscale.hasAuthKey = false; if (publicKey) p.tailscale.hasPublicKey = true; if (clearPublicKey) p.tailscale.hasPublicKey = false; }
       else if (s[1] === 'login') p.tailscale.loggedOut = false;
       else if (s[1] === 'logout') p.tailscale.loggedOut = true;
       else return unknown(req, res); return send(res, ok);

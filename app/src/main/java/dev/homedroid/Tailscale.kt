@@ -1,10 +1,7 @@
 package dev.homedroid
 
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /**
  * Tailscale in userspace mode: joins the phone to a tailnet without root or a VPN slot.
@@ -24,7 +21,7 @@ class Tailscale(
     private val published: () -> TailscaleCore.Published = { TailscaleCore.Published() },
 ) {
     val dir = File(p.root, "tailscale")
-    private val socket = File(dir, "tailscaled.sock")
+    private val ts = TailscaleCli(p, dir)
     private val authKeyFile = File(dir, "authkey")
 
     fun spec(): Spec {
@@ -32,32 +29,13 @@ class Tailscale(
         val proxy = if (c.tailscaleProxy) listOf(
             "--socks5-server=127.0.0.1:$PROXY_PORT", "--outbound-http-proxy-listen=127.0.0.1:$PROXY_PORT",
         ) else emptyList()
-        return Spec(
-            "tailscaled",
-            listOf(
-                p.exe("tailscaled"), "--tun=userspace-networking", "--statedir=${dir.path}",
-                "--socket=${socket.path}", "--port=0",
-            ) + proxy,
-            mapOf("TS_LOGS_DIR" to File(dir, "logs").path, "XDG_CACHE_HOME" to File(dir, "cache").path,
-                "TS_LOCAL_PORT_MAP" to "53=$DNS_PORT"),
-        )
+        return Spec("tailscaled", ts.daemonArgs(proxy), ts.daemonEnv() + ("TS_LOCAL_PORT_MAP" to "53=$DNS_PORT"))
     }
 
-    /** Runs the CLI (tailscaled answers to the name "tailscale"); returns exit code and output. */
-    private fun cli(args: List<String>, timeoutS: Long = 30): Pair<Int, String> {
-        val proc = ProcessBuilder(listOf(File(p.bin, "tailscale").path, "--socket=${socket.path}") + args)
-            .redirectErrorStream(true).apply { environment().putAll(p.env()) }.start()
-        val out = StringBuilder()
-        // Destroying a command that's still waiting (Funnel not allowed yet makes `tailscale funnel`
-        // wait for the admin) closes its output under this thread: that must end it quietly, because
-        // an exception escaping a thread takes the whole app down.
-        val reader = Thread { TailscaleCore.drain(proc.inputStream) { synchronized(out) { out.appendLine(it) } } }
-            .apply { isDaemon = true; start() }
-        val done = proc.waitFor(timeoutS, TimeUnit.SECONDS)
-        if (!done) proc.destroyForcibly()
-        reader.join(1000)
-        return (if (done) proc.exitValue() else -1) to synchronized(out) { out.toString().trim() }
-    }
+    private fun cli(args: List<String>, timeoutS: Long = 30) = ts.cli(args, timeoutS)
+    private fun waitForSocket(seconds: Int = 20) = ts.waitForSocket(seconds)
+    private fun state() = ts.state()
+    private fun get(path: String) = ts.get(path)
 
     /**
      * Applies the saved settings. Without an auth key this starts an interactive login: the
@@ -105,16 +83,6 @@ class Tailscale(
         return remember(if (rc == 0) null else out.ifEmpty { "logout failed ($rc)" })
     }
 
-    private fun waitForSocket(seconds: Int = 20): Boolean {
-        repeat(seconds * 4) {
-            if (socket.exists() && get("/localapi/v0/status?peers=false") != null) return true
-            Thread.sleep(250)
-        }
-        return false
-    }
-
-    private fun state() = get("/localapi/v0/status?peers=false")?.let(::JSONObject) ?: JSONObject()
-
     /** What the dashboard shows: login state, addresses, peers and the Serve address. */
     fun status(): JSONObject {
         val o = JSONObject().put("error", lastError ?: JSONObject.NULL)
@@ -135,20 +103,6 @@ class Tailscale(
         if (dns.isNotEmpty() && c.tailscaleServe != "off" && s.optString("BackendState") == "Running") o.put("serveUrl", "https://$dns")
         s.optJSONArray("Health")?.let { o.put("health", it) }
         return o
-    }
-
-    /** GET on the local API over the Unix socket; null if tailscaled isn't answering. */
-    private fun get(path: String): String? = try {
-        LocalSocket().use { s ->
-            s.connect(LocalSocketAddress(socket.path, LocalSocketAddress.Namespace.FILESYSTEM))
-            s.soTimeout = 5000
-            s.outputStream.write("GET $path HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n".toByteArray())
-            val text = s.inputStream.readBytes().toString(Charsets.UTF_8)
-            val status = text.substringBefore("\r\n").split(' ').getOrNull(1)
-            if (status == "200") text.substringAfter("\r\n\r\n") else null
-        }
-    } catch (_: Exception) {
-        null
     }
 
     companion object {

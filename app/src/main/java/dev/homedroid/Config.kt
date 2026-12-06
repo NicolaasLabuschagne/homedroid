@@ -124,6 +124,36 @@ class Config(ctx: Context) {
         get() = prefs.getBoolean("tailscale_proxy", false)
         set(v) = prefs.edit().putBoolean("tailscale_proxy", v).apply()
 
+    /**
+     * A reusable Tailscale auth key that public addresses (see [PublicSites]) sign in with: each is
+     * its own device on the tailnet and can't open a login link. Kept apart from [tailscaleAuthKey]
+     * so the phone itself can stay logged in interactively.
+     */
+    var tailscalePublicKey: String
+        get() = secrets.get("tailscale_public_authkey").orEmpty()
+        set(v) = secrets.put("tailscale_public_authkey", v)
+
+    /** The Client ID of the user's own GitHub App (read-only Contents, Device Flow on); see [Github]. */
+    var githubClientId: String
+        get() = prefs.getString("github_client_id", "")!!
+        set(v) = prefs.edit().putString("github_client_id", v).apply()
+
+    /** The GitHub App's user token from the device flow, or "" when GitHub isn't connected. */
+    var githubToken: String
+        get() = secrets.get("github_token").orEmpty()
+        set(v) = secrets.put("github_token", v)
+
+    /** The GitHub account the token belongs to, for the dashboard. */
+    var githubLogin: String
+        get() = prefs.getString("github_login", "")!!
+        set(v) = prefs.edit().putString("github_login", v).apply()
+
+    /** A catalog app's public address name (https://<name>.<tailnet>.ts.net), or "" for none. */
+    fun publicName(appId: String): String = prefs.getString("public.$appId", "")!!
+
+    fun setPublicName(appId: String, name: String) =
+        prefs.edit().apply { if (name.isEmpty()) remove("public.$appId") else putString("public.$appId", name) }.apply()
+
     /** Host folder for an app's bulk data, or null to keep it inside Alpine. */
     fun storageDir(app: AppDef): String? = prefs.getString("storage.${app.storageKey}", null)
 

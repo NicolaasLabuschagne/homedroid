@@ -37,7 +37,16 @@ class Deploy(
      * null. Only this phone publishes: a replica is never funneled from another phone.
      */
     val funnel: Int? = null,
+    /**
+     * Its own public address, https://<publicName>.<tailnet>.ts.net, served by an extra Tailscale
+     * identity (see [PublicSites]), or "" for none. Like [funnel], never set on a replica.
+     */
+    val publicName: String = "",
+    /** The app's folder inside the project (see [DeployFolder]); "" is the top. */
+    val folder: String = "",
 ) {
+    /** Where the app is built and run inside Alpine. */
+    val workdir get() = DeployFolder.workdir(id, folder)
     val service get() = Deploys.serviceName(id)
 
     fun toJson(d: Supervisor.Daemon?, state: DeployState? = null): JSONObject = JSONObject()
@@ -57,6 +66,8 @@ class Deploy(
         .put("balanced", balance?.toJson() ?: JSONObject.NULL)
         .put("pipeline", Pipelines.toJson(pipeline))
         .put("funnel", funnel ?: JSONObject.NULL)
+        .put("publicName", publicName)
+        .put("folder", folder)
         .put("hasToken", tokenHash.isNotEmpty())
         .put("hasWebhookSecret", webhookSecret.isNotEmpty())
         .put("hooks", JSONObject().put("deploy", "/hooks/deploy/$id").put("artifact", "/hooks/deploy/$id/artifact")
@@ -79,7 +90,7 @@ class Deploy(
         .put("source", source).put("replicated", replicated).put("replica", replica)
         .put("balanced", balance?.toJson() ?: JSONObject.NULL).put("pipeline", Pipelines.toJson(pipeline))
         .put("tokenHash", tokenHash).put("webhookSecret", webhookSecret)
-        .put("funnel", funnel ?: JSONObject.NULL)
+        .put("funnel", funnel ?: JSONObject.NULL).put("publicName", publicName).put("folder", folder)
 
     companion object {
         private val CREDENTIALS = Regex("://[^/@]+@")
@@ -108,6 +119,18 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
 
     /** Whether a deployment (or its load balancer) listens on [port]. */
     fun usesPort(port: Int) = all().any { it.port == port || it.balance?.port == port }
+
+    /**
+     * A port for a new deployment, from [from] up: not used by another deployment, Homedroid, the
+     * catalog apps or anything listening on the phone right now.
+     */
+    fun freePort(from: Int = 3100): Int {
+        val taken = all().flatMap { listOfNotNull(it.port, it.balance?.port) }.toSet() + RESERVED_PORTS + Config(ctx).sshPort +
+            Apps(ctx, paths).catalog.map { it.port }
+        return (from..19999).first { port ->
+            port !in taken && runCatching { java.net.ServerSocket(port).close() }.isSuccess
+        }
+    }
 
     /**
      * Adds a deployment from the dashboard's settings, or with [imported] from another phone's
@@ -182,6 +205,11 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
             deploys = all().filter { it.id != id }.mapNotNull { it.funnel }.toSet(),
             apps = Apps(ctx, paths).catalog.mapNotNull { it.tailnetHttps }.toSet(),
         )?.let { throw IllegalArgumentException(it) }
+        val folder = DeployFolder.normalize(if (o.isNull("folder")) "" else o.optString("folder"))
+        DeployFolder.error(folder)?.let { throw IllegalArgumentException(it) }
+        val publicName = if (replica) "" else TailscaleCore.publicName(if (o.isNull("publicName")) "" else o.optString("publicName"))
+        TailscaleCore.publicNameError(publicName, "deploy:$id", Config(ctx).tailscaleHostname, publicNamesInUse())
+            ?.let { throw IllegalArgumentException(it) }
         return Deploy(
             id = id,
             name = name,
@@ -205,7 +233,16 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
                 else -> DeployHooksCore.newSecret("whsec_")
             },
             funnel = funnel,
+            publicName = publicName,
+            folder = folder,
         )
+    }
+
+    /** Every public name in use, by owner: this phone's deployments and its catalog apps. */
+    fun publicNamesInUse(): Map<String, String> {
+        val cfg = Config(ctx)
+        val apps = Apps(ctx, paths).catalog.mapNotNull { a -> cfg.publicName(a.id).takeIf { it.isNotEmpty() }?.let { it to "app:${a.id}" } }
+        return apps.toMap() + all().filter { !it.replica && it.publicName.isNotEmpty() }.associate { it.publicName to "deploy:${it.id}" }
     }
 
     /** Funnel ports to publish: (Funnel port, deployment port) of this phone's own deployments. */
@@ -245,7 +282,7 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
      */
     fun pipeline(d: Deploy, alpine: Alpine): List<PipelineStep> {
         if (d.pipeline.isNotEmpty()) return d.pipeline
-        val dir = File(alpine.root, "srv/${d.id}/.homedroid")
+        val dir = File(alpine.root, "${d.workdir.trimStart('/')}/.homedroid")
         val f = File(dir, "pipeline.json")
         // Read from outside proot: a link in the project could point anywhere on the phone.
         if (Files.isSymbolicLink(dir.toPath()) || Files.isSymbolicLink(f.toPath()) || !f.isFile) return emptyList()
@@ -288,6 +325,11 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
             |trap 'echo "build failed" > "${'$'}meta/${d.id}.error"' EXIT
             """.trimMargin(),
             fetch,
+            if (d.folder.isEmpty()) "" else """
+            |[ -d "${'$'}dir/${d.folder}" ] || { echo "The project has no folder ${d.folder}"; exit 1; }
+            |cd "${'$'}dir/${d.folder}"
+            |echo "folder: ${d.folder}"
+            """.trimMargin(),
             "rt=${d.runtime}\nif [ \"${'$'}rt\" = auto ]; then\n${Runtimes.detectScript()}\nfi\necho \"runtime: ${'$'}rt\"",
             Runtimes.installScript(),
             """
@@ -316,7 +358,7 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         val st = state(d, alpine)
         if (st.commit == null || st.runtime == null) return null
         if (st.runtime == "static") {
-            val root = File(alpine.root, "srv/${d.id}/${st.root ?: "."}").canonicalFile
+            val root = File(alpine.root, "${d.workdir.trimStart('/')}/${st.root ?: "."}").canonicalFile
             return Spec(
                 d.service,
                 listOf(paths.exe("caddy"), "file-server", "--root", root.path, "--listen", ":${d.port}"),
@@ -325,7 +367,7 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         val start = d.start.ifEmpty { Runtimes.defaultStart(st.runtime) }
         return Spec(
             d.service,
-            alpine.command(listOf("/bin/sh", "-c", "cd /srv/${d.id} && $start"), runEnv(d)),
+            alpine.command(listOf("/bin/sh", "-c", "cd '${d.workdir}' && $start"), runEnv(d)),
             alpine.processEnv(),
         )
     }
@@ -336,7 +378,7 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         "HOST" to "0.0.0.0",
         "NODE_ENV" to "production",
         "GOFLAGS" to "-buildvcs=false",
-        "PATH" to "/srv/${d.id}/.venv/bin:/srv/${d.id}/node_modules/.bin:" +
+        "PATH" to "${d.workdir}/.venv/bin:${d.workdir}/node_modules/.bin:" +
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     )
 
@@ -371,6 +413,8 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         tokenHash = o.optString("tokenHash"),
         webhookSecret = o.optString("webhookSecret"),
         funnel = o.optInt("funnel", 0).takeIf { it > 0 },
+        publicName = if (o.isNull("publicName")) "" else o.optString("publicName"),
+        folder = if (o.isNull("folder")) "" else o.optString("folder"),
     )
 
     companion object {
@@ -381,11 +425,13 @@ class Deploys(private val ctx: Context, private val paths: Paths) {
         private val ENV_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
         /** Settings [update] may change. */
-        private val EDITABLE = listOf("branch", "build", "start", "runtime", "env", "autoDeploy", "replicated", "balanced", "pipeline", "funnel")
+        private val EDITABLE = listOf("branch", "build", "start", "runtime", "env", "autoDeploy", "replicated", "balanced", "pipeline", "funnel", "publicName", "folder")
 
         /** Ports used by Homedroid and the catalog apps. */
         private val RESERVED_PORTS = setOf(2019, 2283, 5432, 5433, 6379, 8022, 8080, 8081, 8090, 8091, 8096, 8123, 8432, 8800, 8801) +
             // Supabase (lite): its gateway and admin port, and each project's auth and data API.
-            (54320..54321) + (54400..54599)
+            (54320..54321) + (54400..54599) +
+            // Its edge functions, one port each.
+            (54600..54999)
     }
 }

@@ -18,9 +18,27 @@ import java.io.FileWriter
 class Supervisor(private val paths: Paths, specs: List<Spec>) {
     enum class State { STARTING, RUNNING, BACKOFF, STOPPED }
 
-    val daemons = specs.map { Daemon(it) }
+    /** The running daemons; replaced (never changed in place) by [sync]. */
+    @Volatile var daemons: List<Daemon> = specs.map { Daemon(it) }
+        private set
 
     fun start() = daemons.forEach { it.start() }
+
+    /**
+     * Starts the daemons for [specs] that aren't running and stops those no longer in [specs],
+     * leaving every other daemon running (see [SupervisorCore.diff]). Returns the names started.
+     */
+    @Synchronized
+    fun sync(specs: List<Spec>): List<String> {
+        val (start, stop) = SupervisorCore.diff(daemons.map { it.spec.name }, specs.map { it.name })
+        val gone = daemons.filter { it.spec.name in stop }
+        gone.forEach { it.signalStop() }
+        gone.forEach { it.awaitStop(GRACE_MS) }
+        val added = specs.filter { it.name in start }.distinctBy { it.name }.map { Daemon(it) }
+        daemons = daemons.filter { it !in gone } + added
+        added.forEach { it.start() }
+        return added.map { it.spec.name }
+    }
 
     /** Sends SIGTERM to everything, then SIGKILLs whatever is still alive after a grace period. */
     fun stop() {

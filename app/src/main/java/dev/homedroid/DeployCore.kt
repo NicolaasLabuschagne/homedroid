@@ -132,6 +132,30 @@ object Runtimes {
     fun defaultStart(id: String) = get(id)?.start.orEmpty()
 }
 
+/**
+ * A deployment's folder inside its project, for repositories that keep the app in a subfolder
+ * (a monorepo's server/ or apps/web): it's built, run and piped from there. "" is the top.
+ */
+object DeployFolder {
+    private val SAFE = Regex("[A-Za-z0-9._ -]+")
+
+    /** [raw] tidied: slashes either way, no leading, trailing or doubled ones, no "./" parts. */
+    fun normalize(raw: String?): String =
+        raw.orEmpty().trim().replace('\\', '/').split('/').map { it.trim() }.filter { it.isNotEmpty() && it != "." }.joinToString("/")
+
+    /** Why [folder] (normalised) can't be used, or null if it can. */
+    fun error(folder: String): String? = when {
+        folder.isEmpty() -> null
+        folder.length > 200 -> "That folder path is too long"
+        folder.split('/').any { it == ".." } -> "The folder must be inside the project (no ..)"
+        folder.split('/').any { !SAFE.matches(it) || it.startsWith("-") } -> "Use letters, digits, dots, dashes, underscores and spaces in the folder path"
+        else -> null
+    }
+
+    /** Where [id]'s app lives inside Alpine. */
+    fun workdir(id: String, folder: String) = if (folder.isEmpty()) "/srv/$id" else "/srv/$id/$folder"
+}
+
 /** Deploy tokens and webhook signatures for the inbound hooks. Tokens are stored only as hashes. */
 object DeployHooksCore {
     private val random = SecureRandom()

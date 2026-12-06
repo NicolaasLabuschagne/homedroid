@@ -279,4 +279,26 @@ class DeployCoreTest {
         } catch (_: IOException) {}
         assertFalse(File(tmp.root, "evil").exists())
     }
+
+    @Test fun folderIsTidiedAndKeptInsideTheProject() {
+        assertEquals("", DeployFolder.normalize(null))
+        assertEquals("", DeployFolder.normalize(" / ./ "))
+        assertEquals("server", DeployFolder.normalize(" /server/ "))
+        assertEquals("apps/web", DeployFolder.normalize("apps\\web"))
+        assertEquals("apps/web", DeployFolder.normalize("./apps//web/"))
+        assertNull(DeployFolder.error(""))
+        assertNull(DeployFolder.error("server"))
+        assertNull(DeployFolder.error("apps/my web_2.0"))
+        assertNotNull(DeployFolder.error("../etc"))
+        assertNotNull(DeployFolder.error("a/../../b"))
+        assertNotNull(DeployFolder.error("a/\$(rm)"))
+        assertNotNull(DeployFolder.error("a/\"b"))
+        assertNotNull(DeployFolder.error("-rf"))
+        assertNotNull(DeployFolder.error("x".repeat(201)))
+    }
+
+    @Test fun workdirIsTheProjectOrItsFolder() {
+        assertEquals("/srv/tailor", DeployFolder.workdir("tailor", ""))
+        assertEquals("/srv/linentag/server", DeployFolder.workdir("linentag", "server"))
+    }
 }
